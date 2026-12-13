@@ -62,9 +62,8 @@ pcb-eco-agent/
 > 当前处于 **Phase 0（启动与底层探针阶段）**，尚未进入完整功能交付，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
-- [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）只读接口摸底（验证 `LIB_Device.getByLcscIds`/`search`、`PCB_Document.importChanges(uuid, true)`、`beginCommandGroup`/`rollbackCommandGroup`、`PCB_Drc.checkDetailed`）
-- [ ] 完成 `.eprj3` 最小读写闭环探针实测（Phase 0.5）
-- [ ] 实现确定性电路公式引擎与 L1/L2 供应链诊断引擎（Phase 1）
+- [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测（`pnpm probe:eda` 17s 跑通：`LIB_Device.getByLcscIds` → `SCH_Source*` 放置/引脚几何/`replace` 替料 → `waitForPersistReady` → `PCB_Document.importChanges(uuid, true)` → `beginCommandGroup`/`rollbackCommandGroup` 事务回滚 → `PCB_Drc.checkDetailed` → `P1.esch2` `format validate` 0 错误）
+- [ ] 实现确定性电路公式引擎扩展与 L1/L2 供应链诊断引擎（Phase 1）
 - [ ] 实现原理图重构 + ECO 局部围栏 PCB 事务同步与异常回滚（Phase 2）
 - [ ] 打通 5 个可运行测试案例、Web 双视角工作台与 Skill/MCP（Phase 3）
 - [ ] 完成 10 家全球模型厂商 `eco-bench` 同版本横向实测与演示视频（Phase 4）

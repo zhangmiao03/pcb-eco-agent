@@ -6,8 +6,8 @@
 
 ## Phase 0：仓库初始化与 `LCEDA-Pro` 读写探针（12.14 – 12.15）
 - [x] 建立公开 GitHub 仓库 `zhangmiao03/pcb-eco-agent`、Monorepo 骨架与验收基准文档
-- [ ] 完成 `scripts/probe-lceda.mjs` 实机探针：验证 `doctor`、`mode query`、`LIB_Device.getByLcscIds`/`search`、独立 `.eprj3` 工程的 `SCH_Source*` 写入 + 双屏障等待 + `format validate`
-- [ ] 验证 `PCB_Document.importChanges(uuid, true)` 与 `beginCommandGroup` / `rollbackCommandGroup` 实机回滚行为，沉淀真实 JSON 日志
+- [x] 完成 `scripts/probe-lceda.mjs` 实机探针：验证 `doctor`、`mode query`、`LIB_Device.getByLcscIds`、独立 `.eprj3` 工程的 `SCH_Source*` 写入/`replace` + 落盘屏障 + `P1.esch2` `format validate`（0 错误）
+- [x] 验证 `PCB_Document.importChanges(uuid, true)`、`beginCommandGroup` / `rollbackCommandGroup` 实机回滚与 `PCB_Drc.checkDetailed` 闭环
 
 ## Phase 1：确定性内核与供应链诊断引擎（12.16 – 12.22）
 - [ ] `packages/core`：实现确定性电路公式引擎（LDO/DC-DC 反馈分压 + E24/E96 立创基础库最优组合求解、电容耐压降额检查、热耗散估算）+ 全覆盖单元测试（`vitest`）

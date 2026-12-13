@@ -92,5 +92,7 @@ flowchart TB
 | `LIB_Device.batchSearchDevices` | ⚠️ `v4.1.128` 实测抛 `unexpected batch-search response shape: "result.lists" is not an array` | 不强依赖该接口，改用 `getByLcscIds` + `search` 并发批查，保留兼容探测 |
 | `PCB_Dfm.checkDfm` | ❌ 文档明确标注仅私有化构建可用 | 不依赖；DFM/干涉校验基于 `PCB_Drc.checkDetailed` + 图元几何计算自研 |
 | `PCB_Document.importChanges(uuid, true)` | ✅ 支持 `force: true` 无头静默导入，导入后须回读图元与网表确认 | 写入流程强制回读校验 |
-| `PCB_Document.beginCommandGroup` / `rollbackCommandGroup` | ✅ 公开可用（v4.1.93+），同一时间仅允许存在一个打开的命令组 | 由事务管理器严格串行化管理 |
-| `PCB_Drc.checkDetailed` | ✅ 可返回展平明细；存在检查失败规则时抛 `INCOMPLETE_RESULT` | 捕获 `INCOMPLETE_RESULT` 视为未通过，拒绝误放行 |
+| `PCB_Document.beginCommandGroup` / `rollbackCommandGroup` | ✅ 实测通过：修改器件坐标至 `(9999, 9999)` 后回滚恢复原坐标 `40.175`（浮点尾差 `~4e-13`） | 事务管理器串行执行；锁定区 0 漂移断言采用 `<= 1e-6 mil` 数值容差 |
+| `PCB_Drc.checkDetailed` | ✅ 实测通过；存在检查失败规则时抛 `INCOMPLETE_RESULT` | 捕获 `INCOMPLETE_RESULT` 视为未通过，拒绝误放行 |
+| `DMT_Project.createProject(..., "eprj3")` | ✅ 实测通过；新建工程会异步生成默认 `Schematic1/P1.esch2` 与 `PCB1.epcb2`，若不等同步就再调 `createBoard()` 会导致 `原理图名称不唯一` | 创建后轮询 `getAllSchematicsInfo()` 等待默认图页就绪，禁止盲目重复建板 |
+| `format validate` | ✅ `P1.esch2` 实测 `formatOk: true, error: 0`；默认空 `PCB1.epcb2` 报 `SCHEMA_REQUIRED: 4`（空板框/画布基元缺省） | 针对 `.esch2` 与完整 `.epcb2` 工程做严格校验并记录基线差异 |

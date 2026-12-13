@@ -52,12 +52,23 @@ export class LcedaCliClient {
   }
 
   async runJson<T = unknown>(args: string[], timeoutMs = 60_000): Promise<EdaCliEnvelope<T>> {
-    const { stdout } = await execFileAsync(this.executable, args, {
-      timeout: timeoutMs,
-      maxBuffer: 20 * 1024 * 1024,
-    });
-    const parsed = JSON.parse(stdout.trim()) as EdaCliEnvelope<T>;
-    return parsed;
+    try {
+      const { stdout } = await execFileAsync(this.executable, args, {
+        timeout: timeoutMs,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      return JSON.parse(stdout.trim()) as EdaCliEnvelope<T>;
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      if (e?.stdout) {
+        try {
+          return JSON.parse(e.stdout.trim()) as EdaCliEnvelope<T>;
+        } catch {
+          // fall through
+        }
+      }
+      throw err;
+    }
   }
 
   async doctor(): Promise<EdaCliEnvelope<EdaDoctorInfo>> {
