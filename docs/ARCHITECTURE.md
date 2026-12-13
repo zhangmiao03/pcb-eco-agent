@@ -1,0 +1,96 @@
+# 系统架构设计（ARCHITECTURE）
+
+## 1. 设计原则：大模型只做「语义推理与方案规划」，确定性内核管住「公式、坐标与事务」
+
+在硬件工程改版场景中，直接让 LLM 裸算分压阻值或裸写原理图/PCB 坐标极易出现算术幻觉与封装干涉，也会导致不同模型厂商的表现剧烈波动。本项目的核心架构是 **Deterministic Agent Harness（确定性工程护栏底座）**：
+
+```mermaid
+flowchart TB
+    subgraph Surfaces["多形态交互入口"]
+        WebUI["Web 双视角工作台\n(极简复刻视角 / 专业 ECO 审计视角)"]
+        CLI["CLI & eco-bench\n(一键改版 + 10 厂商基准评测)"]
+        MCP["MCP Server & Agent Skill\n(供第三方及官方画板 Agent 集成)"]
+    end
+
+    subgraph Harness["Agent Harness 核心编排层 (packages/core)"]
+        Router["多模型统一路由\n(10 家全球厂商 JSON Schema 强约束)"]
+        Planner["供应链诊断 & Datasheet 语义推理"]
+        MathEngine["确定性电路公式引擎\n(反馈分压/E24-E96 拟合/耐压降额/热耗散)"]
+        Fence["ECO 局部围栏与锁定审计器\n(快照 / 非改区 0 漂移 / 几何碰撞检测)"]
+        StateMachine["闭环事务状态机\n(Plan -> Dry-Run -> Write -> Verify -> Commit/Rollback)"]
+    end
+
+    subgraph Bridge["EDA 桥接层 (packages/eda-bridge)"]
+        LocalCLI["LCEDA-Pro CLI Bridge\n(open / invoke / format validate)"]
+        LocalMCP["LCEDA-Pro MCP HTTP/stdio\n(本地复现 / 云端跨域协同桥接)"]
+        Resolver["双层器件与手册解析器\n(Tier1: LIB_Device 原生 | Tier2: 在线/离线快照)"]
+    end
+
+    subgraph Desktop["嘉立创EDA专业版桌面客户端 (v4.1.118+, HALF_OFFLINE)"]
+        SCH["SCH_Source* 源数据 API\n(+ waitForPersistReady / waitForAllDocsConsistent)"]
+        PCB["PCB_Document.importChanges(uuid, true)\n+ beginCommandGroup / rollbackCommandGroup"]
+        DRC["SCH_Drc / PCB_Drc.checkDetailed\n+ generateIndicatorMarkers + ManufactureData"]
+    end
+
+    WebUI --> Harness
+    CLI --> Harness
+    MCP --> Harness
+    Harness --> Bridge
+    LocalCLI --> Desktop
+    LocalMCP --> Desktop
+    Resolver --> Desktop
+```
+
+---
+
+## 2. 本地一键复现 vs 云端协作双模式
+
+嘉立创EDA网页版编辑器不开放 CLI，仅桌面客户端（`LCEDA-Pro v4.1.70+`）支持本地桥接与 `.eprj3` 双向同步；同时 `LCEDA-Pro v4.1.128` 原生提供了 `--mcp http --port 3030 --token <t> --cors <origin>`。
+
+| 运行模式 | 适用场景 | 拓扑链路 | 关键保障 |
+|---|---|---|---|
+| **Local-First（大赛评审默认）** | 评委与开源用户本地一键运行、离线测试集复现 | `本地 Web UI / CLI` → `本地 Harness` → `LCEDA-Pro CLI / --mcp stdio` | 零私有云依赖、内置离线器件与手册快照、100% 确定性复现 |
+| **Cloud Harness + Local Bridge（团队/商业化扩展）** | 跨团队 BOM 审批、企业共享替料库、赛后生态合作 | `云端 Web 工作台 & Cloud Harness` → `浏览器/本地 --mcp http` → `工程师本机 LCEDA-Pro` | 工程源文件不出本机，云端沉淀已验证替料知识库与多人 ECO 审计记录 |
+
+---
+
+## 3. ECO 局部围栏（Local ECO Fence）事务状态机
+
+非 Pin-to-Pin 芯片替料最容易翻车的环节是：**`importChanges` 后 PCB 留下断头走线和未连飞线（Ratlines），或大封装撞上已锁定的安装孔/邻近器件**。我们采用 6 阶段事务闭环：
+
+1. **Snapshot & Lock（改前快照与围栏锁定）**
+   - 复制 `.eprj3` 源目录至事务快照目录；记录围栏外全部图元（器件、过孔、安装孔、板框、非受影响走线）坐标哈希表；
+   - 计算受影响器件及其重算外围阻容的最小包围盒 + 安全边距，形成 `ECO Local Fence`。
+2. **Deterministic Verification（改前确定性预检）**
+   - 依据 Datasheet 核验替代料输入耐压、输出电流、压差、工作温区（严守规则：**任意硬指标越限即直接中止，源工程 0 改动**）；
+   - 由公式引擎计算新反馈分压电阻（如 $V_{out} = V_{ref}(1 + R_1/R_2)$），在立创基础库 `Basic Part` E24/E96 序列中搜索误差 $<1\%$ 的最优组合。
+3. **Schematic Source Refactor（原理图精准重构）**
+   - 1:1 兼容器件（L1 扩展库收敛）：直接调用 `SCH_SourcePrimitiveComponent.replace`；
+   - 非 Pin-to-Pin 器件（L2 跨型号替换）：`removePinWires` → `remove` → `add` → `SCH_SourcePin.getGeometry` → 更新外围阻容与重连导线；
+   - 严格等待双屏障：`SCH_SourceDocument.waitForPersistReady` + `SCH_Document.waitForAllDocsConsistent`。
+4. **PCB Transactional Local Sync（PCB 事务级围栏同步）**
+   - 开启命令组：`groupId = PCB_Document.beginCommandGroup("eco-tx")`；
+   - 静默导入变更：`PCB_Document.importChanges(schematicUuid, true)`；
+   - 在 `ECO Local Fence` 内做封装几何防干涉检查（与锁定安装孔/周边器件 Courtyard 重叠判定）→ 清理受影响焊盘旧废线 → 局部对齐与短距重连直至 `PCB_Document.getRatlines()` 归零。
+5. **Closed-Loop Verification（三重闭环复验）**
+   - 校验围栏外锁定区图元坐标 **0 漂移**；
+   - 运行 `SCH_Drc.check` + `PCB_Drc.checkDetailed`（显式捕获 `INCOMPLETE_RESULT` 绝不误放行）+ `LCEDA-Pro format validate`；
+   - 校验原理图、PCB、BOM 三端位号与网络 100% 一致。
+6. **Commit or Rollback（固化或全量回滚）**
+   - 全部断言通过 → `commitCommandGroup(groupId)` + `generateIndicatorMarkers` 画布高亮变更点 + 导出 ECO 变更单与生产包；
+   - 任意断言失败 → 立即执行 `rollbackCommandGroup(groupId)` + 恢复 `.eprj3` 源快照 + 输出冲突坐标与人工改板建议。
+
+---
+
+## 4. `LCEDA-Pro v4.1.128` 实测接口边界记录（持续更新）
+
+以下结论均基于本机 `JLCEDA Pro 4.1.128.eafc08c8`（macOS arm64，`HALF_OFFLINE`）实测：
+
+| 接口 | 实测结论 | 设计对策 |
+|---|---|---|
+| `LIB_Device.getByLcscIds` / `search` | ✅ 可用。直接返回 `JLCPCB Part Class`（`Basic Part`/`Extended Part`）、官方 `Datasheet` URL 与结构化电气参数 | 作为 Tier 1 主检索通道；因不含实时库存/单价，由 Tier 2 在线查询 + 离线快照补齐 |
+| `LIB_Device.batchSearchDevices` | ⚠️ `v4.1.128` 实测抛 `unexpected batch-search response shape: "result.lists" is not an array` | 不强依赖该接口，改用 `getByLcscIds` + `search` 并发批查，保留兼容探测 |
+| `PCB_Dfm.checkDfm` | ❌ 文档明确标注仅私有化构建可用 | 不依赖；DFM/干涉校验基于 `PCB_Drc.checkDetailed` + 图元几何计算自研 |
+| `PCB_Document.importChanges(uuid, true)` | ✅ 支持 `force: true` 无头静默导入，导入后须回读图元与网表确认 | 写入流程强制回读校验 |
+| `PCB_Document.beginCommandGroup` / `rollbackCommandGroup` | ✅ 公开可用（v4.1.93+），同一时间仅允许存在一个打开的命令组 | 由事务管理器严格串行化管理 |
+| `PCB_Drc.checkDetailed` | ✅ 可返回展平明细；存在检查失败规则时抛 `INCOMPLETE_RESULT` | 捕获 `INCOMPLETE_RESULT` 视为未通过，拒绝误放行 |

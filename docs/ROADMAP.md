@@ -1,0 +1,32 @@
+# 研发与冲冠路线图（ROADMAP）
+
+> 赛程窗口：`2026-12-03` – `2027-02-12`（距截止 60 天）｜配套传播活动截止：`2027-01-15`｜官方专用 Agent 预计开放：`2026-12-20` 前
+
+---
+
+## Phase 0：仓库初始化与 `LCEDA-Pro` 读写探针（12.14 – 12.15）
+- [x] 建立公开 GitHub 仓库 `zhangmiao03/pcb-eco-agent`、Monorepo 骨架与验收基准文档
+- [ ] 完成 `scripts/probe-lceda.mjs` 实机探针：验证 `doctor`、`mode query`、`LIB_Device.getByLcscIds`/`search`、独立 `.eprj3` 工程的 `SCH_Source*` 写入 + 双屏障等待 + `format validate`
+- [ ] 验证 `PCB_Document.importChanges(uuid, true)` 与 `beginCommandGroup` / `rollbackCommandGroup` 实机回滚行为，沉淀真实 JSON 日志
+
+## Phase 1：确定性内核与供应链诊断引擎（12.16 – 12.22）
+- [ ] `packages/core`：实现确定性电路公式引擎（LDO/DC-DC 反馈分压 + E24/E96 立创基础库最优组合求解、电容耐压降额检查、热耗散估算）+ 全覆盖单元测试（`vitest`）
+- [ ] `packages/eda-bridge`：实现 `.eprj3` 拓扑与 BOM 抽取器、Tier 1（`LIB_Device`）+ Tier 2（在线/离线快照）器件与 Datasheet 解析器
+- [ ] **12/20 节点校准**：体验嘉立创官方专用 Agent，验证 `skills/pcb-eco-agent/SKILL.md` 与 `packages/mcp-server` 无缝对接方式
+
+## Phase 2：原理图重构 + ECO 局部围栏 PCB 事务引擎（12.23 – 01.02）
+- [ ] 实现原理图 L1（1:1 `replace`）与 L2（非 Pin-to-Pin 拆线/换件/引脚几何重连 + 外围阻容更新）执行器
+- [ ] 实现 `.eprj3` 事务快照、围栏外图元坐标 0 漂移审计器、PCB 局部围栏几何干涉检测与局部短距重连（飞线归零）
+- [ ] 实现三重闭环复验（`SCH_Drc` + `PCB_Drc.checkDetailed` + `format validate`）与自动回滚
+- [ ] 打通 5 大验收样例（Case 01–05）并固化可复现测试数据与离线快照
+
+## Phase 3：Web 双视角工作台 + Skill/MCP + 社区公测（01.03 – 01.15）
+- [ ] `apps/web`：上线双视角交互工作台（左侧 Agent 任务流，右侧「极简复刻降本视图 / 专业 ECO 审计 Diff 视图」切换 + 一键批准写入/回滚 + 导出 ECO 报告与生产包）
+- [ ] `packages/mcp-server` & `skills/`：发布可直接挂入第三方与官方 Agent 的 `pcb-eco-agent` Skill / MCP
+- [ ] 选取立创开源广场 5+ 个热门但缺料/高贴片费的老工程跑出「现货基础库复活版」公测
+- [ ] **01/15 前**：发布带 `#嘉立创EDA AI生态热身赛` 的实操对比视频参加「全民传播有礼」，收集社区真实试用反馈与 Issue
+
+## Phase 4：10 家模型厂商 `eco-bench` 满额实测与终审交付（01.16 – 02.10）
+- [ ] 冻结正式发布版本号（如 `v1.0.0`），运行 `eco-bench` 完成全部 10 家全球模型厂商在同一版本、同一 5 案例上的可复现测试与日志归档
+- [ ] 补齐 `docs/ACCEPTANCE_MATRIX.md` 全部运行证据、中文安装复现指南与含异常回滚实录的高清演示视频
+- [ ] 截止前留足 48 小时安全缓冲完成官网作品提交与二次复核

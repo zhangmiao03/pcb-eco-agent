@@ -1,0 +1,7 @@
+{
+  "name": "@pcb-eco/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dual-view Web Workbench (Maker Remix View + Engineer ECO Audit View)"
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@pcb-eco/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@pcb-eco/core": "workspace:*",
+    "@pcb-eco/eda-bridge": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

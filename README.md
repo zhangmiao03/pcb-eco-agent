@@ -1,0 +1,85 @@
+# pcb-eco-agent
+
+> **硬件工程供应链齐套与多变体 ECO 重构 Agent**
+>
+> 参赛话题：`#嘉立创EDA AI生态热身赛`
+
+面向存量与立创开源 `.eprj3` 工程的**供应链齐套诊断、跨手册外围重算、ECO 局部围栏事务改图与多变体派生 Agent**。
+
+本仓库正在按「嘉立创EDA AI驱动硬件开发工具生态热身赛（AI Agent 赛道）」立项目标持续迭代开发，保留自启动日起的真实连续 Commit 记录。
+
+---
+
+## 一、解决什么真实工程问题
+
+硬件打样、小批量 SMT 贴片与开源工程复刻过程中，工程师与创客经常在投产最后一公里被卡住：
+
+1. **器件缺货/停产导致整单卡死**：开源工程或老项目里只要有 2–3 颗 IC 在立创商城缺货，往往整单无法一站式贴片；
+2. **扩展库换料费推高打样成本**：大量普通阻容与分立器件未收敛至立创基础库（`Basic Part`），贴片换料费居高不下；
+3. **跨型号替料改图极易漏改**：嘉立创内置器件替换仅支持 1:1 容差匹配，遇到非 Pin-to-Pin 或基准电压 $V_{ref}$ 不同的替代芯片会直接返回 `REPLACE_REJECTED`，人工查 Datasheet、重算反馈分压电阻并同步改原理图/PCB 动辄耗费数天；
+4. **同源工程多变体派生困难**：从同一母版分别派生「SMT 极致降本版」「缺货国产平替版」「工业宽温/耐压加固版」缺乏自动化受控闭环。
+
+## 二、核心能力与架构定位
+
+`pcb-eco-agent` 采用 **「Web 双视角工作台 + 确定性 Agent Harness 底座 + 本地 `LCEDA-Pro` 桌面桥接」** 架构，并同步封装为标准 **CLI / Agent Skill / MCP Server**：
+
+- **解耦设计（杜绝大模型算术与坐标幻觉）**：
+  - **大模型推理层**：精读新旧 Datasheet、推理电气等效与引脚映射、规划结构化 ECO 方案（JSON Schema 强约束）；
+  - **确定性工程内核**：E24/E96 标准阻值与反馈分压公式验算（理论误差 `<1%`）、锁定区图元 0 漂移校验、`SCH_Source*` 原理图写入与双屏障等待、`PCB_Document` 局部围栏同步与 `rollbackCommandGroup` 事务回滚、`SCH_Drc`/`PCB_Drc.checkDetailed`/`format validate` 闭环复验。
+- **双模式运行**：
+  - **本地一键复现模式（大赛评审默认）**：单命令启动本地 Harness 与 Web 工作台，直连本机 `LCEDA-Pro` 桌面端，零私有云依赖；
+  - **云端协同扩展模式**：借助 `LCEDA-Pro --mcp http` 跨域安全桥接，支持云端团队供应链知识库与多人 ECO 审计协作。
+- **双视角界面**：
+  - **极简复刻视角**：面向开源复刻者/创客，一键选择「基础库降本 / 缺货复活 / 国产平替」，输出可读改动与降本清单；
+  - **专业 ECO 审计视角**：面向硬件工程师与评审，完整展示 Datasheet 依据、外围公式推导、画布高亮定位、锁定区零漂移报告与事务回滚日志。
+
+详细架构与接口边界见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
+
+## 三、目录结构
+
+```text
+pcb-eco-agent/
+├── apps/
+│   └── web/                  # Web 双视角交互工作台（极简复刻 + 专业 ECO 审计）
+├── packages/
+│   ├── core/                 # 领域模型、确定性电路公式引擎、多模型 Harness 编排
+│   ├── eda-bridge/           # LCEDA-Pro CLI / MCP 桌面桥接与事务执行器
+│   ├── cli/                  # pcb-eco 命令行工具 & eco-bench 多模型基准评测套件
+│   └── mcp-server/           # 标准 MCP Server（供第三方及官方画板 Agent 集成）
+├── skills/
+│   └── pcb-eco-agent/        # Agent Skill 定义（SKILL.md）
+├── benchmarks/
+│   └── cases/                # 3 个正常工程 + 2 个异常边界验收样例与实测记录
+├── docs/
+│   ├── ARCHITECTURE.md       # 系统架构与 LCEDA-Pro 实测接口边界
+│   ├── ACCEPTANCE_MATRIX.md  # 立项目标验收对照表（含 10 家模型厂商矩阵）
+│   └── ROADMAP.md            # 分阶段研发与公测路线图
+└── scripts/                  # 本地环境探测与 LCEDA-Pro 实测探针脚本
+```
+
+## 四、项目当前状态（如实标注）
+
+> 当前处于 **Phase 0（启动与底层探针阶段）**，尚未进入完整功能交付，以下状态随每次真实 Commit 同步更新：
+
+- [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
+- [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）只读接口摸底（验证 `LIB_Device.getByLcscIds`/`search`、`PCB_Document.importChanges(uuid, true)`、`beginCommandGroup`/`rollbackCommandGroup`、`PCB_Drc.checkDetailed`）
+- [ ] 完成 `.eprj3` 最小读写闭环探针实测（Phase 0.5）
+- [ ] 实现确定性电路公式引擎与 L1/L2 供应链诊断引擎（Phase 1）
+- [ ] 实现原理图重构 + ECO 局部围栏 PCB 事务同步与异常回滚（Phase 2）
+- [ ] 打通 5 个可运行测试案例、Web 双视角工作台与 Skill/MCP（Phase 3）
+- [ ] 完成 10 家全球模型厂商 `eco-bench` 同版本横向实测与演示视频（Phase 4）
+
+完整验收标准与实时进度请查看 [docs/ACCEPTANCE_MATRIX.md](./docs/ACCEPTANCE_MATRIX.md)。
+
+## 五、环境前置要求（开发中）
+
+- Node.js `>= 20` 与 `pnpm >= 9`
+- **嘉立创EDA专业版桌面客户端 `v4.1.118+`**（已实测基于 `v4.1.128`，建议开启**半离线模式 `HALF_OFFLINE`** 以支持 `.eprj3` 双向同步与在线立创库查询）
+
+## 开源协议
+
+本项目采用 [MIT License](./LICENSE) 开源。
+
+---
+
+`#嘉立创EDA AI生态热身赛`
