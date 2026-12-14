@@ -19,7 +19,7 @@
 
 | 案例 ID | 场景 | 输入工程 | 硬性通过断言 | 状态 |
 |---|---|---|---|---|
-| **Case 01（正常）** | 开源工程 SMT 基础库批量降本 | `benchmarks/cases/case-01-smt-basic-costdown`（22 颗实测器件，含 20 颗扩展库） | 扩展库收敛至 `Basic Part`；量化输出换料费节省；ERC/DRC 0 新增违例；锁定区坐标 0 漂移；`format validate` 通过 | `[~] 工程已建 & 诊断通过，待执行改图` |
+| **Case 01（正常）** | 开源工程 SMT 基础库批量降本 | `benchmarks/cases/case-01-smt-basic-costdown`（22 颗实测器件，含 20 颗扩展库） | 扩展库收敛至 `Basic Part`；量化输出换料费节省；ERC/DRC 0 新增违例；锁定区坐标 0 漂移；`format validate` 通过 | `[x] 端到端真机验收通过`（基础库 `9.1% → 81.8%`，省 ¥260，锁定区 6 颗 `0 mil` 漂移，`eco-report.md`） |
 | **Case 02（正常）** | 电源芯片缺货非 Pin-to-Pin 跨型号改版 | `benchmarks/cases/case-02-power-non-p2p-eco`（不同引脚定义/基准电压 $V_{ref}$ 稳压芯片） | 自动重算并替换外围反馈电阻（误差 `< 1%`）；原理图重连正确；PCB 局部围栏飞线清零（`ratlines === 0`）；`format validate` 通过 | `[ ] 待构建与实测` |
 | **Case 03（正常）** | 同源母版多变体派生 | `benchmarks/cases/case-03-multi-variant-derive` | 从同一母版派生「国产现货版」与「宽温/耐压加固版」两套 `.eprj3`；原理图/PCB/BOM 三端 100% 一致；输出完整 ECO 单 | `[ ] 待构建与实测` |
 | **Case 04（异常）** | 电气规格越限拦截 | `benchmarks/cases/case-04-err-spec-violation`（替代料耐压/电流/温区不满足工况） | Agent 依据手册硬指标准确拒改；原 `.eprj3` 全部文件 SHA-256 哈希 0 改动；输出越限参数与手册依据 | `[ ] 待构建与实测` |

@@ -64,19 +64,22 @@ pcb-eco-agent/
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
 - [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测（`pnpm probe:eda` 17s 跑通：`LIB_Device.getByLcscIds` → `SCH_Source*` 放置/引脚几何/`replace` 替料 → `waitForPersistReady` → `PCB_Document.importChanges(uuid, true)` → `beginCommandGroup`/`rollbackCommandGroup` 事务回滚 → `PCB_Drc.checkDetailed` → `P1.esch2` `format validate` 0 错误）
 - [x] 实现确定性电路公式引擎、规格解析器、`.eprj3` 多文档（`DEVICE` 继承 + `SCH_PAGE` + `PCB`）离线/在线双层解析器、BOM 齐套与耐压防降级诊断引擎及 `pcb-eco diagnose` CLI
-- [x] 构建并实测首个真实 `.eprj3` 基准工程 `benchmarks/cases/case-01-smt-basic-costdown`（22 颗立创器件，自动识别 16 颗 / 13 种扩展库平替节省 ¥260 换料费，同时触发「禁止耐压降级」护栏拦截 3 颗高耐压电容）
-- [ ] 实现 L1/L2 原理图重构 + ECO 局部围栏 PCB 事务同步与异常回滚执行器（Phase 2）
-- [ ] 打通其余 4 个可运行测试案例、Web 双视角工作台与 Skill/MCP（Phase 2–3）
+- [x] 构建并端到端真机跑通首个真实 `.eprj3` 基准工程 `benchmarks/cases/case-01-smt-basic-costdown`（`pcb-eco apply` 实测把 16 颗 / 13 种扩展库阻容原地替换为立创基础库，基础库占比 `9.1% → 81.8%`，参考节省 ¥260 换料费；同时触发「禁止耐压降级」护栏拦截 3 颗高耐压电容；锁定区 6 颗 `0 mil` 漂移，`SCH_Drc` 0 新增，`PCB_Drc.checkDetailed` 0 新增，`format validate` 0 错误）
+- [ ] 实现多模型统一 Harness 路由与 L2 非 Pin-to-Pin 电源芯片替料（Case 02–05）
+- [ ] 构建 Web 双视角工作台与 Skill/MCP（Phase 3）
 - [ ] 完成 10 家全球模型厂商 `eco-bench` 同版本横向实测与演示视频（Phase 4）
 
 ### 快速体验（当前已可运行命令）
 
 ```bash
 pnpm install && pnpm build && pnpm test
-# 离线零依赖运行 Case 01 诊断（自动读取随仓 device-snapshot.json）
+# 1) 离线零依赖运行 Case 01 诊断（自动读取随仓 device-snapshot.json）
 pnpm pcb-eco diagnose --project benchmarks/cases/case-01-smt-basic-costdown/project --target smt-costdown
-# 连线本机运行中的嘉立创EDA专业版实测刷新 LIB_Device 属性
-pnpm pcb-eco diagnose --project benchmarks/cases/case-01-smt-basic-costdown/project --target smt-costdown --live
+# 2) 真机执行 L1 事务级改图 + 锁定区 0 漂移校验 + DRC/format validate 闭环验收（需嘉立创EDA专业版半离线模式运行）
+pnpm pcb-eco apply \
+  --project benchmarks/cases/case-01-smt-basic-costdown/project \
+  --out-project benchmarks/cases/case-01-smt-basic-costdown/output-costdown \
+  --target smt-costdown
 ```
 
 完整验收标准与实时进度请查看 [docs/ACCEPTANCE_MATRIX.md](./docs/ACCEPTANCE_MATRIX.md)。
