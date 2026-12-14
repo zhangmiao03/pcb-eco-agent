@@ -9,9 +9,10 @@
 - [x] 完成 `scripts/probe-lceda.mjs` 实机探针：验证 `doctor`、`mode query`、`LIB_Device.getByLcscIds`、独立 `.eprj3` 工程的 `SCH_Source*` 写入/`replace` + 落盘屏障 + `P1.esch2` `format validate`（0 错误）
 - [x] 验证 `PCB_Document.importChanges(uuid, true)`、`beginCommandGroup` / `rollbackCommandGroup` 实机回滚与 `PCB_Drc.checkDetailed` 闭环
 
-## Phase 1：确定性内核与供应链诊断引擎（12.16 – 12.22）
-- [ ] `packages/core`：实现确定性电路公式引擎（LDO/DC-DC 反馈分压 + E24/E96 立创基础库最优组合求解、电容耐压降额检查、热耗散估算）+ 全覆盖单元测试（`vitest`）
-- [ ] `packages/eda-bridge`：实现 `.eprj3` 拓扑与 BOM 抽取器、Tier 1（`LIB_Device`）+ Tier 2（在线/离线快照）器件与 Datasheet 解析器
+## Phase 1：确定性内核与供应链诊断引擎（12.14 – 12.22）
+- [x] `packages/core`：实现确定性电路公式引擎（LDO/DC-DC 反馈分压 + E24/E96 拟合、安全裕量检查）、中英文电气规格解析器、27 颗实测立创基础库索引与 BOM 分级诊断引擎（含「禁止耐压降级」护栏）+ 单元测试（`vitest` 6/6）
+- [x] `packages/eda-bridge` & `packages/cli`：实现 `.eprj3` 离线多文档解析器、Tier 1（`LIB_Device`）/ Tier 2（离线快照）双层解析器、`pcb-eco diagnose` CLI 与首个真实 `.eprj3` 工程 `case-01-smt-basic-costdown`
+- [ ] `packages/core`：实现 10 家全球模型厂商统一 JSON Schema Harness 路由 + Datasheet PDF/HTML 抽取器
 - [ ] **12/20 节点校准**：体验嘉立创官方专用 Agent，验证 `skills/pcb-eco-agent/SKILL.md` 与 `packages/mcp-server` 无缝对接方式
 
 ## Phase 2：原理图重构 + ECO 局部围栏 PCB 事务引擎（12.23 – 01.02）
