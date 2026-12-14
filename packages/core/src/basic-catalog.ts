@@ -55,10 +55,13 @@ export const VERIFIED_BASIC_CATALOG: BasicCatalogEntry[] = [
 
   // Capacitors (YAGEO / Samsung Basic Parts)
   { lcscId: "C1525", name: "CL05B104KO5NNNC", kind: "capacitor", footprint: "0402", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 16, tempMinC: -55, tempMaxC: 125, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C307331", name: "CL05B104KB5NNNC", kind: "capacitor", footprint: "0402", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C14663", name: "CC0603KRX7R9BB104", kind: "capacitor", footprint: "0603", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "YAGEO(国巨)" },
   { lcscId: "C15849", name: "CL10A105KB8NNNC", kind: "capacitor", footprint: "0603", displayValue: "1uF", valueBase: 1e-6, voltageRatingV: 50, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C19702", name: "CL10A106KP8NNNC", kind: "capacitor", footprint: "0603", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 10, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C96446", name: "CL10A106MA8NRNC", kind: "capacitor", footprint: "0603", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C15850", name: "CL21A106KAYNNNE_C15850", kind: "capacitor", footprint: "0805", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C440198", name: "CL21A106KBYQNNE", kind: "capacitor", footprint: "0805", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 50, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
 
   // LEDs & LDOs (Basic Parts)
   { lcscId: "C2286", name: "KT-0603R", kind: "led", footprint: "0603", displayValue: "RED", manufacturer: "KENTO(肯特)" },
@@ -75,7 +78,7 @@ export function findBasicPassiveMatch(
   const fp = normalizeFootprintCode(footprint);
   if (!fp) return undefined;
 
-  return VERIFIED_BASIC_CATALOG.find((entry) => {
+  const matches = VERIFIED_BASIC_CATALOG.filter((entry) => {
     if (entry.kind !== passive.kind) return false;
     if (entry.footprint !== fp) return false;
     if (entry.valueBase === undefined) return false;
@@ -93,6 +96,10 @@ export function findBasicPassiveMatch(
     }
     return true;
   });
+  if (matches.length === 0) return undefined;
+  // Prefer highest voltage rating & widest temp when multiple Basic Parts match
+  matches.sort((a, b) => (b.voltageRatingV ?? 0) - (a.voltageRatingV ?? 0));
+  return matches[0];
 }
 
 export function findBasicByValueText(

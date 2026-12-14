@@ -165,8 +165,13 @@ export function diagnoseBom(
       continue;
     }
 
-    // 5. Margin upgrade needed even on Basic Part
+    // 5. Margin upgrade needed even on Basic Part (e.g. under-rated capacitor for 12V rail)
     if (marginViolations.length > 0) {
+      const upgradeMatch =
+        part.passive?.kind === "capacitor"
+          ? findBasicPassiveMatch(part.passive, part.footprint, railV * 2)
+          : undefined;
+      const canUpgrade = upgradeMatch && upgradeMatch.lcscId !== part.lcscId;
       items.push({
         designator: part.designator,
         lcscId: part.lcscId,
@@ -175,7 +180,14 @@ export function diagnoseBom(
         partClass: part.partClass,
         action: "MARGIN_UPGRADE",
         severity: "warn",
-        reasons: ["存在电气耐压或工作温度裕量风险，建议定向升级"],
+        recommendedLcscId: canUpgrade ? upgradeMatch.lcscId : undefined,
+        recommendedName: canUpgrade ? upgradeMatch.name : undefined,
+        recommendedPartClass: canUpgrade ? "Basic Part" : undefined,
+        reasons: canUpgrade
+          ? [
+              `检测到耐压/温区裕量风险，可原位升级为高耐压基础库 ${upgradeMatch.lcscId} (${upgradeMatch.name}, ${upgradeMatch.voltageRatingV}V)`,
+            ]
+          : ["存在电气耐压或工作温度裕量风险，建议定向升级"],
         marginViolations,
       });
       continue;

@@ -156,8 +156,14 @@ export function parseElectricalSpecs(
   const vout = parseVoltageV(String(props["Output Voltage"] ?? ""));
   const iout = parseCurrentA(String(props["Output Current"] ?? ""));
   const dropout = parseVoltageV(String(props["Voltage Dropout"] ?? ""));
-  const voltageRating = parseVoltageV(String(props["Voltage Rated"] ?? props["Voltage-Supply(Max)"] ?? ""));
-  const tempRange = parseTempRangeC(String(props["Operating Temperature"] ?? ""));
+  const voltageRating = parseVoltageV(String(props["Voltage Rated"] ?? props["Voltage-Supply(Max)"] ?? props["Description"] ?? ""));
+  let tempRange = parseTempRangeC(String(props["Operating Temperature"] ?? ""));
+  if (tempRange.max === undefined) {
+    const desc = String(props["Description"] ?? props["Temperature Coefficient"] ?? "");
+    if (/\b(X7R|C0G|NP0)\b/i.test(desc)) tempRange = { min: -55, max: 125 };
+    else if (/\bX5R\b/i.test(desc)) tempRange = { min: -55, max: 85 };
+    else if (/\bX6S\b/i.test(desc)) tempRange = { min: -55, max: 105 };
+  }
 
   return {
     vinMinV: vinRange.min,

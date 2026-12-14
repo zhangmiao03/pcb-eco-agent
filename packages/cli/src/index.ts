@@ -13,7 +13,9 @@ import {
   enrichBomParts,
   executeL1EcoApply,
   executeL2CrossModelEco,
+  executeMultiVariantDerive,
   formatL2EcoMarkdown,
+  formatMultiVariantMarkdown,
   readEprj3Project,
 } from "@pcb-eco/eda-bridge";
 
@@ -26,6 +28,7 @@ Usage:
   pcb-eco diagnose --project <eprj3-dir-or-file> [options]
   pcb-eco apply    --project <eprj3-dir-or-file> --out-project <dir> [options]
   pcb-eco eco-l2   --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
+  pcb-eco derive   --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
 
 Options:
   --project <path>        Target .eprj3 folder or manifest file (required)
@@ -204,6 +207,46 @@ async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> 
   }
 }
 
+async function runDerive(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  const specArg = typeof flags.spec === "string" ? flags.spec : undefined;
+  const outDirArg = typeof flags["out-dir"] === "string" ? flags["out-dir"] : undefined;
+  if (!projectArg || !specArg || !outDirArg) {
+    throw new Error("derive requires --project <eprj3-dir>, --spec <eco-spec.json>, and --out-dir <dir>");
+  }
+
+  const rawSpec = JSON.parse(readFileSync(resolve(specArg), "utf8")) as L2CrossModelInput & {
+    lockedDesignators?: string[];
+  };
+  const { lockedDesignators = [], ...l2Input } = rawSpec;
+
+  const vendor =
+    typeof flags.vendor === "string" && flags.vendor !== "deterministic"
+      ? (flags.vendor as GlobalModelVendorId)
+      : undefined;
+  const model = typeof flags.model === "string" ? flags.model : undefined;
+
+  const report = await executeMultiVariantDerive({
+    projectPath: projectArg,
+    outDir: outDirArg,
+    l2Input,
+    lockedDesignators,
+    vendor,
+    model,
+  });
+
+  const output = flags.json
+    ? JSON.stringify(report, null, 2) + "\n"
+    : formatMultiVariantMarkdown(report) + "\n";
+
+  if (typeof flags.out === "string") {
+    writeFileSync(resolve(flags.out), output, "utf8");
+    console.log(`Multi-variant derive report written to ${resolve(flags.out)}`);
+  } else {
+    process.stdout.write(output);
+  }
+}
+
 async function main(): Promise<void> {
   const { command, flags } = parseFlags(process.argv.slice(2));
   if (!command || command === "-h" || command === "--help" || flags.h || flags.help) {
@@ -220,6 +263,10 @@ async function main(): Promise<void> {
   }
   if (command === "eco-l2") {
     await runEcoL2(flags);
+    return;
+  }
+  if (command === "derive") {
+    await runDerive(flags);
     return;
   }
   throw new Error(`Unknown command: ${command}. Run 'pcb-eco --help' for usage.`);

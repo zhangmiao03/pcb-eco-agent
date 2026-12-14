@@ -3,11 +3,12 @@ import { auditLockedZoneDrift, diagnoseBom } from "@pcb-eco/core";
 import { describe, expect, it } from "vitest";
 import { enrichBomParts } from "./device-resolver.js";
 import { readEprj3Project } from "./eprj3-reader.js";
+import { verifyThreeWayConsistency } from "./multi-variant-executor.js";
 
 const CASE_01_DIR = resolve(import.meta.dirname, "../../../benchmarks/cases/case-01-smt-basic-costdown");
 
 describe("eprj3-reader on real Case 01 fixture", () => {
-  it("parses all 22 BOM components, 22 PCB placements, diagnoses 16 safe L1 Basic savings, and blocks 3 voltage-downgrade caps", async () => {
+  it("parses all 22 BOM components, 22 PCB placements, diagnoses 17 safe L1 Basic savings (including 35V->50V C4), and blocks 2 100V caps", async () => {
     const parsed = readEprj3Project(resolve(CASE_01_DIR, "project"));
     expect(parsed.bomParts.length).toBe(22);
     expect(parsed.pcbPlacements.length).toBe(22);
@@ -32,19 +33,19 @@ describe("eprj3-reader on real Case 01 fixture", () => {
     expect(report.summary.totalBomParts).toBe(22);
     expect(report.summary.basicPartCount).toBe(2);
     expect(report.summary.extendedPartCount).toBe(20);
-    expect(report.summary.l1ConvergeableParts).toBe(16);
-    expect(report.summary.l1ConvergeableUniqueSkus).toBe(13);
-    expect(report.summary.estimatedFeederFeeSavedCny).toBe(260);
+    expect(report.summary.l1ConvergeableParts).toBe(17);
+    expect(report.summary.l1ConvergeableUniqueSkus).toBe(14);
+    expect(report.summary.estimatedFeederFeeSavedCny).toBe(280);
     expect(report.summary.l2CrossModelParts).toBe(1);
-    expect(report.summary.projectedBasicRatePct).toBeCloseTo(81.8, 1);
+    expect(report.summary.projectedBasicRatePct).toBeCloseTo(86.4, 1);
 
-    // Verify voltage-downgrade safety guardrail blocked C1/C2 (100V -> 50V) and C4 (35V -> 25V)
+    // Verify C4 (35V) upgrades cleanly to 50V Basic Part C440198, while C1/C2 (100V) remain safely blocked
     const c1 = report.items.find((i) => i.designator === "C1");
     const c4 = report.items.find((i) => i.designator === "C4");
     expect(c1?.action).toBe("MANUAL_REVIEW");
     expect(c1?.reasons[0]).toContain("禁止耐压降级");
-    expect(c4?.action).toBe("MANUAL_REVIEW");
-    expect(c4?.reasons[0]).toContain("禁止耐压降级");
+    expect(c4?.action).toBe("L1_BASIC_CONVERGE");
+    expect(c4?.recommendedLcscId).toBe("C440198");
   });
 
   it("verifies persisted Case 01 output-costdown eprj3 converged to 18 Basic Parts with 0 locked-zone drift", () => {
@@ -85,5 +86,37 @@ describe("eprj3-reader on real Case 01 fixture", () => {
     expect(lockAudit.lockedCount).toBe(8);
     expect(lockAudit.driftedCount).toBe(0);
     expect(lockAudit.maxDriftMil).toBeLessThanOrEqual(1e-6);
+  });
+
+  it("verifies persisted Case 03 dual variants (domestic-stock + wide-temp-margin) achieve 3-way consistency and 0 drift", () => {
+    const case03Dir = resolve(import.meta.dirname, "../../../benchmarks/cases/case-03-multi-variant-derive");
+    const base = readEprj3Project(resolve(case03Dir, "project"));
+    const domDir = resolve(case03Dir, "variant-domestic-stock");
+    const wideDir = resolve(case03Dir, "variant-wide-temp-margin");
+    const dom = readEprj3Project(domDir);
+    const wide = readEprj3Project(wideDir);
+
+    // 3-way SCH=PCB=BOM consistency on both variants
+    const dom3 = verifyThreeWayConsistency(domDir);
+    const wide3 = verifyThreeWayConsistency(wideDir);
+    expect(dom3.consistent).toBe(true);
+    expect(wide3.consistent).toBe(true);
+    expect(dom3.schCount).toBe(13);
+    expect(wide3.schCount).toBe(13);
+
+    // Variant A switched U1 to domestic SY8113BADC + recalculated R1/R2
+    expect(dom.bomParts.find((p) => p.designator === "U1")?.lcscId).toBe("C78989");
+    expect(dom.bomParts.find((p) => p.designator === "R1")?.lcscId).toBe("C25803");
+    expect(dom.bomParts.find((p) => p.designator === "R2")?.lcscId).toBe("C31850");
+
+    // Variant B preserved +125C TPS54331DR and upgraded under-rated 10V/16V caps to 25V/50V Basic Parts
+    expect(wide.bomParts.find((p) => p.designator === "U1")?.lcscId).toBe("C9865");
+    expect(wide.bomParts.find((p) => p.designator === "C1")?.lcscId).toBe("C96446");
+    expect(wide.bomParts.find((p) => p.designator === "C2")?.lcscId).toBe("C307331");
+    expect(wide.bomParts.find((p) => p.designator === "C3")?.lcscId).toBe("C440198");
+
+    const lockedSet = new Set(["U2", "LED1", "R6", "C4", "R5"]);
+    expect(auditLockedZoneDrift(base.pcbPlacements, dom.pcbPlacements, lockedSet).driftedCount).toBe(0);
+    expect(auditLockedZoneDrift(base.pcbPlacements, wide.pcbPlacements, lockedSet).driftedCount).toBe(0);
   });
 });

@@ -73,10 +73,16 @@ export async function executeL1EcoApply(options: ApplyL1EcoOptions): Promise<Eco
   });
 
   const l1Items = diagBefore.items.filter(
-    (item) => item.action === "L1_BASIC_CONVERGE" && Boolean(item.recommendedLcscId),
+    (item) =>
+      (item.action === "L1_BASIC_CONVERGE" ||
+        (options.target === "wide-temp-margin" && item.action === "MARGIN_UPGRADE")) &&
+      Boolean(item.recommendedLcscId),
   );
+  const appliedSet = new Set(l1Items.map((i) => i.designator));
   const guardedItems = diagBefore.items.filter(
-    (item) => item.action === "MANUAL_REVIEW" || item.action === "L2_CROSS_MODEL_ECO" || item.action === "MARGIN_UPGRADE",
+    (item) =>
+      !appliedSet.has(item.designator) &&
+      (item.action === "MANUAL_REVIEW" || item.action === "L2_CROSS_MODEL_ECO" || item.action === "MARGIN_UPGRADE"),
   );
 
   if (l1Items.length === 0) {
