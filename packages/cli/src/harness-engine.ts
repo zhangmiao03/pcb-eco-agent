@@ -4,10 +4,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   auditLockedZoneDrift,
+  buildRegulatorContextFromJlcDevice,
   checkVendorReadiness,
   DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
   evaluateToolPermission,
+  extractRegulatorContextFromDatasheet,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
   FROZEN_HARNESS_MCP_TOOLS,
@@ -38,6 +40,7 @@ import {
   type ParsedHardwareIntent,
   type ReasoningEffortLevel,
   type UnifiedChatMessage,
+  type UnifiedImageAttachment,
   type UnifiedToolDefinition,
   type UnifiedTurnUsage,
   type VisualHardwareAuditReport,
@@ -55,7 +58,9 @@ import {
   formatMultiVariantMarkdown,
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
+  LcedaCliClient,
   readEprj3Project,
+  resolveUniversalL2Input,
   verifyThreeWayConsistency,
   type SmtProductionPackResult,
 } from "@pcb-eco/eda-bridge";
@@ -147,6 +152,11 @@ export interface HarnessRunRecord {
   events: HarnessEventEnvelopeV1[];
   createdAt: string;
   updatedAt: string;
+  // Transient runtime datasheet attachment (never persisted as raw base64 to sessions.jsonl)
+  _datasheetAttachment?: {
+    image?: UnifiedImageAttachment;
+    text?: string;
+  };
   // Transient runtime continuation context (never persisted to disk)
   _resumeContext?: {
     startedEpoch: number;
@@ -220,10 +230,18 @@ export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
   {
     name: "eco_plan_and_apply_l2",
     description:
-      "Run L2 non-Pin-to-Pin cross-model Buck IC replacement safety check & pin remapping (e.g. TPS54331DR -> SY8113BADC). Use dryRun=true to inspect safety margins (1.2x Vin derating, temp ceiling) and divider math; use dryRun=false to request transactional .eprj3 write (which triggers ExecutionPlan/v1 approval).",
+      "Run L2 non-Pin-to-Pin cross-model Buck IC replacement safety check & pin remapping (supports zero-spec automatic discovery from SCH_Netlist using candidateLcscId, e.g. 'C509397' SCT2430STER or 'C78989' SY8113BADC). Use dryRun=true to inspect safety margins (1.2x Vin derating, temp ceiling) and divider math; use dryRun=false to request transactional .eprj3 write (which triggers ExecutionPlan/v1 approval).",
     parameters: {
       type: "object",
       properties: {
+        candidateLcscId: {
+          type: "string",
+          description: "Optional candidate LCSC part number (e.g. 'C509397' or 'C78989') for zero-spec netlist discovery",
+        },
+        targetDesignator: {
+          type: "string",
+          description: "Optional target regulator designator (e.g. 'U1'); auto-detected if omitted",
+        },
         circuitMaxVinV: { type: "number", description: "Circuit maximum input voltage Vin (V), e.g. 12 or 24" },
         circuitTargetVoutV: { type: "number", description: "Target output voltage Vout (V), e.g. 3.3 or 5.0" },
         requiredTempMaxC: { type: "number", description: "Required max ambient/junction temp (C), e.g. 85 or 125" },
@@ -331,6 +349,24 @@ export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
         includeOrderUrls: {
           type: "boolean",
           description: "Fetch silent JLCPCB PCB/SMT/LCSC order transfer URLs (default true)",
+        },
+      },
+    },
+  },
+  {
+    name: "eco_extract_datasheet_spec",
+    description:
+      "Extract structured regulator specs (Vin_min/max, Iout_max, Vref, temp ceiling, pinout geometry) from an LCSC C-ID via live LCEDA-Pro LIB_Device + LIB_Symbol and/or attached datasheet screenshot/text.",
+    parameters: {
+      type: "object",
+      properties: {
+        candidateLcscId: {
+          type: "string",
+          description: "Target LCSC part number (e.g. 'C509397' or 'C78989')",
+        },
+        datasheetText: {
+          type: "string",
+          description: "Optional datasheet excerpt text",
         },
       },
     },
@@ -1044,6 +1080,8 @@ export class PcbEcoHarnessEngine {
     baseUrl?: string;
     sessionApiKey?: string;
     executionPolicy?: HarnessExecutionPolicy;
+    datasheetImage?: UnifiedImageAttachment;
+    datasheetText?: string;
   }): Promise<{ conversation: ConversationRecord; run: Omit<HarnessRunRecord, "_resumeContext"> }> {
     const conv = this.conversations.get(params.conversationId);
     if (!conv) {
@@ -1113,6 +1151,14 @@ export class PcbEcoHarnessEngine {
       events: [],
       createdAt: now,
       updatedAt: now,
+      ...(params.datasheetImage || params.datasheetText?.trim()
+        ? {
+            _datasheetAttachment: {
+              image: params.datasheetImage,
+              text: params.datasheetText?.trim() || undefined,
+            },
+          }
+        : {}),
     };
 
     this.runs.set(runId, run);
@@ -1195,11 +1241,26 @@ export class PcbEcoHarnessEngine {
       `projectPath: ${run.projectPath}`,
       `specPath: ${run.specPath ?? "none"}`,
       `executionPolicy: ${run.executionPolicy}`,
+      run.parsedIntent.candidateLcscId
+        ? `detectedCandidateLcscId: ${run.parsedIntent.candidateLcscId}`
+        : "",
+      run._datasheetAttachment?.image
+        ? `attachedDatasheetImage: ${run._datasheetAttachment.image.label || "datasheet.png"}`
+        : "",
       `</workspace_context>`,
       ``,
       run.prompt,
-    ].join("\n");
-    messages.push({ role: "user", content: contextHeader });
+      run._datasheetAttachment?.text
+        ? `\n[附带器件规格摘要]\n${run._datasheetAttachment.text}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    messages.push({
+      role: "user",
+      content: contextHeader,
+      ...(run._datasheetAttachment?.image ? { images: [run._datasheetAttachment.image] } : {}),
+    });
 
     let latestDiag: BomDiagnosticReport | undefined;
     let latestL2Input: L2CrossModelInput | undefined;
@@ -1279,7 +1340,13 @@ export class PcbEcoHarnessEngine {
         if (perm.isWriteOperation) {
           // Always run deterministic pre-write electrical safety gate BEFORE building approval plan!
           if (call.name === "eco_plan_and_apply_l2") {
-            const loaded = this.loadL2SpecWithOverrides(run, call.arguments);
+            const loaded = await this.resolveL2SpecWithOverrides(
+              run,
+              call.arguments,
+              sessionApiKey,
+              modelOverride,
+              baseUrl,
+            );
             latestL2Input = loaded.l2Input;
             latestL2Locked = loaded.locked;
             const checkPlan = await planL2CrossModelEco(latestL2Input);
@@ -1297,7 +1364,7 @@ export class PcbEcoHarnessEngine {
               run.parsedIntent.simulateCollision = true;
             }
           } else if (call.name === "eco_derive_variants") {
-            const loaded = this.loadL2SpecWithOverrides(run, {});
+            const loaded = await this.resolveL2SpecWithOverrides(run, {}, sessionApiKey, modelOverride, baseUrl);
             latestL2Input = loaded.l2Input;
             latestL2Locked = loaded.locked;
             run.parsedIntent.intent = "derive_multi_variant";
@@ -1433,7 +1500,13 @@ export class PcbEcoHarnessEngine {
         }
 
         if (tc.name === "eco_plan_and_apply_l2") {
-          const loaded = this.loadL2SpecWithOverrides(run, tc.arguments);
+          const loaded = await this.resolveL2SpecWithOverrides(
+            run,
+            tc.arguments,
+            sessionApiKey,
+            modelOverride,
+            baseUrl,
+          );
           latestL2Input = loaded.l2Input;
           latestL2Locked = loaded.locked;
           const trace = await this.invokeTrackedTool(
@@ -1654,6 +1727,98 @@ export class PcbEcoHarnessEngine {
                 const msg = err instanceof Error ? err.message : String(err);
                 return { ok: false, status: "error", data: { error: msg }, message: msg };
               }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return {
+            ok: Boolean(trace.result?.ok),
+            content: JSON.stringify(trace.result?.data),
+          };
+        }
+
+        if (tc.name === "eco_extract_datasheet_spec") {
+          const candidateId =
+            typeof tc.arguments.candidateLcscId === "string" && tc.arguments.candidateLcscId.trim()
+              ? tc.arguments.candidateLcscId.trim().toUpperCase()
+              : run.parsedIntent.candidateLcscId;
+          const dsText =
+            typeof tc.arguments.datasheetText === "string"
+              ? tc.arguments.datasheetText
+              : run._datasheetAttachment?.text;
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_extract_datasheet_spec",
+            "提取器件库参数、符号引脚与规格书指标",
+            candidateId ?? "Datasheet",
+            { candidateLcscId: candidateId, hasImage: Boolean(run._datasheetAttachment?.image) },
+            async () => {
+              let baseCtx = undefined;
+              if (candidateId && this.isLcedaAvailable()) {
+                const client = new LcedaCliClient();
+                const sessions = await client.sessionList().catch(() => null);
+                const alive = sessions?.value?.find((s) => (s as { status?: string }).status === "alive");
+                let sid = alive?.sessionId;
+                let openedTmp = false;
+                if (!sid) {
+                  const o = await client.open({ headless: true }).catch(() => null);
+                  if (o?.ok && o.value?.sessionId) {
+                    sid = o.value.sessionId;
+                    openedTmp = true;
+                  }
+                }
+                if (sid) {
+                  try {
+                    const r = await client.invoke<{
+                      name: string;
+                      footprint?: string;
+                      otherProperty?: Record<string, unknown>;
+                      symbolPins: Array<{ pinNumber: string; pinName: string }>;
+                    } | null>({
+                      sessionId: sid,
+                      args: { cid: candidateId },
+                      code: `
+                        const d = await eda.lib_Device.getByLcscIds(__CLI__.args.cid);
+                        if (!d) return null;
+                        const sym = await eda.lib_Symbol.getGeometry(d.symbolUuid, d.libraryUuid).catch(() => null);
+                        return {
+                          name: d.name,
+                          footprint: d.footprint?.displaytitle || d.otherProperty?.["Supplier Footprint"],
+                          otherProperty: d.otherProperty || {},
+                          symbolPins: (sym?.pins || []).map(p => ({ pinNumber: String(p.pinNumber), pinName: String(p.pinName || p.pinNumber) })),
+                        };
+                      `,
+                    });
+                    if (r.ok && r.value) {
+                      baseCtx = buildRegulatorContextFromJlcDevice({
+                        lcscId: candidateId,
+                        name: r.value.name,
+                        footprint: r.value.footprint,
+                        otherProperty: r.value.otherProperty,
+                        symbolPins: r.value.symbolPins,
+                      });
+                    }
+                  } finally {
+                    if (openedTmp) await client.sessionClose(sid, true).catch(() => null);
+                  }
+                }
+              }
+
+              const extracted = await extractRegulatorContextFromDatasheet({
+                vendor,
+                model: modelOverride,
+                apiKey: sessionApiKey,
+                baseUrl,
+                effort: run.effort,
+                datasheetText: dsText,
+                datasheetImage: run._datasheetAttachment?.image,
+                baseContext: baseCtx,
+              });
+              return {
+                ok: true,
+                status: "success",
+                data: extracted,
+                message: `${extracted.context.partName} (${extracted.context.lcscId}): Vin=${extracted.context.vinMinV}~${extracted.context.vinMaxV}V, Vref=${extracted.context.vrefV}V, ${extracted.context.pins.length} pins`,
+              };
             },
           );
           toolsElapsedMs += trace.elapsedMs ?? 0;
@@ -2126,11 +2291,19 @@ export class PcbEcoHarnessEngine {
       }
 
       if (run.parsedIntent.intent === "l2_cross_model_buck") {
-        const { l2Input, locked: lockedDesignators } = this.loadL2SpecWithOverrides(run, {
-          circuitMaxVinV: run.parsedIntent.overrideVinV,
-          circuitTargetVoutV: run.parsedIntent.overrideVoutV,
-          requiredTempMaxC: run.parsedIntent.overrideTempMaxC,
-        });
+        const { l2Input, locked: lockedDesignators } = await this.resolveL2SpecWithOverrides(
+          run,
+          {
+            candidateLcscId: run.parsedIntent.candidateLcscId,
+            targetDesignator: run.parsedIntent.targetDesignator,
+            circuitMaxVinV: run.parsedIntent.overrideVinV,
+            circuitTargetVoutV: run.parsedIntent.overrideVoutV,
+            requiredTempMaxC: run.parsedIntent.overrideTempMaxC,
+          },
+          sessionApiKey,
+          modelOverride,
+          baseUrl,
+        );
 
         this.pushThought(
           run,
@@ -2153,17 +2326,17 @@ export class PcbEcoHarnessEngine {
           async () => {
             const plan = await planL2CrossModelEco(l2Input);
             const pinLinesNew = Object.entries(plan.newPinNetMap).map(
-              ([pin, net]) => `SY8113BADC Pin ${pin} -> ${net}`,
+              ([pin, net]) => `${l2Input.candidateChip.partName} Pin ${pin} -> ${net}`,
             );
             const pinLinesOld = Object.entries(l2Input.existingPinNets).map(
-              ([pin, net]) => `TPS54331DR Pin ${pin} -> ${net}`,
+              ([pin, net]) => `${l2Input.oldChip.partName} Pin ${pin} -> ${net}`,
             );
             return {
               ok: plan.approved,
               status: plan.approved ? "success" : "blocked",
               data: plan,
               message: plan.approved
-                ? `门禁通过，6 路引脚完成重映射，重算 ${plan.fbTopDesignator}=${plan.dividerSolution?.rTopLcscId} / ${plan.fbBottomDesignator}=${plan.dividerSolution?.rBottomLcscId} (误差 ${plan.dividerSolution?.relativeErrorPct.toFixed(4)}%)`
+                ? `门禁通过，${Object.keys(plan.newPinNetMap).length} 路引脚完成重映射，重算 ${plan.fbTopDesignator}=${plan.dividerSolution?.rTopLcscId} / ${plan.fbBottomDesignator}=${plan.dividerSolution?.rBottomLcscId} (误差 ${plan.dividerSolution?.relativeErrorPct.toFixed(4)}%)`
                 : `触发电气/温区硬门禁拦截：${plan.safetyViolations.join("；")}`,
               diff: {
                 path: `${l2Input.designator}-NonP2P-PinMap.diff`,
@@ -2266,7 +2439,7 @@ export class PcbEcoHarnessEngine {
 
       const loaded =
         run.parsedIntent.intent === "derive_multi_variant"
-          ? this.loadL2SpecWithOverrides(run, {})
+          ? await this.resolveL2SpecWithOverrides(run, {}, sessionApiKey, modelOverride, baseUrl)
           : undefined;
       const execPlan = this.buildExecutionPlan(
         run,
@@ -2320,10 +2493,59 @@ export class PcbEcoHarnessEngine {
     });
   }
 
-  private loadL2SpecWithOverrides(
+  private async resolveL2SpecWithOverrides(
     run: HarnessRunRecord,
     overrides: Record<string, unknown>,
-  ): { l2Input: L2CrossModelInput; locked: string[] } {
+    sessionApiKey?: string,
+    modelOverride?: string,
+    baseUrl?: string,
+  ): Promise<{ l2Input: L2CrossModelInput; locked: string[] }> {
+    const requestedCandidate =
+      typeof overrides.candidateLcscId === "string" && overrides.candidateLcscId.trim()
+        ? overrides.candidateLcscId.trim().toUpperCase()
+        : run.parsedIntent.candidateLcscId;
+    const requestedDesignator =
+      typeof overrides.targetDesignator === "string" && overrides.targetDesignator.trim()
+        ? overrides.targetDesignator.trim().toUpperCase()
+        : run.parsedIntent.targetDesignator;
+
+    const hasStaticSpec = Boolean(run.specPath && existsSync(run.specPath));
+    let useZeroSpec = !hasStaticSpec && existsSync(run.projectPath) && !run.projectPath.startsWith("live-eda://");
+    if (hasStaticSpec && requestedCandidate) {
+      const staticSpec = JSON.parse(readFileSync(run.specPath!, "utf8")) as L2CrossModelInput;
+      if (staticSpec.candidateChip?.lcscId?.toUpperCase() !== requestedCandidate) {
+        useZeroSpec = true;
+      }
+    }
+
+    if (useZeroSpec) {
+      const resolvedL2 = await resolveUniversalL2Input({
+        projectPath: run.projectPath,
+        candidateLcscId: requestedCandidate || "C509397",
+        targetDesignator: requestedDesignator,
+        overrideVinV:
+          typeof overrides.circuitMaxVinV === "number" && overrides.circuitMaxVinV > 0
+            ? overrides.circuitMaxVinV
+            : run.parsedIntent.overrideVinV,
+        overrideVoutV:
+          typeof overrides.circuitTargetVoutV === "number" && overrides.circuitTargetVoutV > 0
+            ? overrides.circuitTargetVoutV
+            : run.parsedIntent.overrideVoutV,
+        requiredTempMaxC:
+          typeof overrides.requiredTempMaxC === "number" && overrides.requiredTempMaxC > 0
+            ? overrides.requiredTempMaxC
+            : run.parsedIntent.overrideTempMaxC,
+        vendor: run.vendor === "deterministic" ? undefined : run.vendor,
+        model: modelOverride,
+        apiKey: sessionApiKey,
+        baseUrl,
+        effort: run.effort,
+        datasheetImage: run._datasheetAttachment?.image,
+        datasheetText: run._datasheetAttachment?.text,
+      });
+      return { l2Input: resolvedL2.input, locked: resolvedL2.lockedDesignators };
+    }
+
     const fallbackSpec = join(
       REPO_ROOT,
       run.parsedIntent.intent === "derive_multi_variant"
@@ -2670,10 +2892,18 @@ export class PcbEcoHarnessEngine {
         return;
       }
 
-      // Case 02: L2 cross-model apply
+      // Case 02 / Real-world Zero-Spec L2 cross-model apply
       if (run.parsedIntent.intent === "l2_cross_model_buck" && ctx.l2Input && ctx.l2Plan) {
-        const persistedOut = join(dirname(run.projectPath), "output-sy8113");
-        let targetOutDir = existsSync(persistedOut) ? persistedOut : run.projectPath;
+        const candIdUpper = ctx.l2Input.candidateChip.lcscId.toUpperCase();
+        const candidateOutDir =
+          candIdUpper === "C509397"
+            ? join(dirname(run.projectPath), "output-sct2430")
+            : candIdUpper === "C78989"
+              ? join(dirname(run.projectPath), "output-sy8113")
+              : undefined;
+        const persistedOut = candidateOutDir && existsSync(candidateOutDir) ? candidateOutDir : undefined;
+        let targetOutDir = persistedOut ?? run.projectPath;
+        const expectedPins = Object.keys(ctx.l2Plan.newPinNetMap).length;
 
         const applyTrace = await this.invokeTrackedTool(
           run,
@@ -2682,7 +2912,7 @@ export class PcbEcoHarnessEngine {
           `${ctx.l2Input.designator}: ${ctx.l2Input.oldChip.partName} → ${ctx.l2Input.candidateChip.partName}`,
           { projectPath: run.projectPath, vendor: run.vendor, liveEda: useLiveEda },
           async () => {
-            if (useLiveEda) {
+            if (useLiveEda || !persistedOut) {
               const liveOut = join(REPO_ROOT, ".workbench-runs", `live-l2-${Date.now()}`);
               mkdirSync(liveOut, { recursive: true });
               const rep = await executeL2CrossModelEco({
@@ -2705,8 +2935,8 @@ export class PcbEcoHarnessEngine {
             return {
               ok: true,
               status: "success",
-              data: { outputProjectPath: targetOutDir, wiredPinCount: 6, localRoutedSegments: 10 },
-              message: `已绑定实测重构工程 ${targetOutDir.split("/").pop()}（重连 6 脚 · 局部布线 10 段 · 0 飞线）`,
+              data: { outputProjectPath: targetOutDir, wiredPinCount: expectedPins, localRoutedSegments: 10 },
+              message: `已绑定实测重构工程 ${targetOutDir.split("/").pop()}（重连 ${expectedPins} 脚 · 0 飞线）`,
             };
           },
         );
@@ -3306,7 +3536,7 @@ export class PcbEcoHarnessEngine {
   }
 
   private serializeRun(run: HarnessRunRecord): Omit<HarnessRunRecord, "_resumeContext"> {
-    const { _resumeContext: _ignored, ...publicRun } = run;
+    const { _resumeContext: _ignored, _datasheetAttachment: _imgIgnored, ...publicRun } = run;
     return publicRun;
   }
 

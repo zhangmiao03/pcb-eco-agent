@@ -31,7 +31,7 @@ describe("pcb-eco-agent MCP Server", () => {
     await server.close();
   });
 
-  it("registers all 9 ECO, Live GUI & SMT Export tools and the 10-vendor resource", async () => {
+  it("registers all 10 ECO, Live GUI, Datasheet & SMT Export tools and the 10-vendor resource", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
@@ -39,6 +39,7 @@ describe("pcb-eco-agent MCP Server", () => {
       "eco_derive_variants",
       "eco_diagnose_eprj3",
       "eco_export_smt_pack",
+      "eco_extract_datasheet_spec",
       "eco_highlight_live_canvas",
       "eco_inspect_live_eda",
       "eco_plan_and_apply_l2",
@@ -145,5 +146,24 @@ describe("pcb-eco-agent MCP Server", () => {
     ) as { approved: boolean; safetyViolations: string[] };
     expect(rejPlan.approved).toBe(false);
     expect(rejPlan.safetyViolations.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("extracts regulator specs deterministically via eco_extract_datasheet_spec", async () => {
+    const res = await client.callTool({
+      name: "eco_extract_datasheet_spec",
+      arguments: {
+        candidateLcscId: "C509397",
+        datasheetText: "SCT2430STER C509397 3.8V~40V 3.5A Buck Converter Vref=0.8V -40~+125C",
+        vendor: "deterministic",
+      },
+    });
+    expect(res.isError).not.toBe(true);
+    const out = extractJsonBlock((res.content as Array<{ type: string; text: string }>)[1].text) as {
+      context: { vinMaxV: number; vrefV: number; tempMaxC: number; lcscId: string };
+    };
+    expect(out.context.vinMaxV).toBe(40);
+    expect(out.context.vrefV).toBe(0.8);
+    expect(out.context.tempMaxC).toBe(125);
+    expect(out.context.lcscId).toBe("C509397");
   });
 });

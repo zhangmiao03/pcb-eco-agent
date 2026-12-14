@@ -238,14 +238,15 @@ export async function executeL2CrossModelEco(
           libraryUuid: newIcDev.libraryUuid,
           name: newIcDev.name,
         });
-        const builtInReplaceRejectedCode = probeRep.ok ? "ALLOWED" : (probeRep.error?.code || "REJECTED");
+        const builtInReplaceRejectedCode = probeRep.ok ? "ALLOWED_REWIRED" : (probeRep.error?.code || "REJECTED");
 
-        // 2. Execute full L2 non-Pin-to-Pin schematic refactor:
+        // 2. Execute full L2 schematic refactor (universal for both non-P2P and same-pin-count ICs):
         //    remove old IC + wires -> place new IC -> getGeometry() -> orthogonal stub wires + net labels
-        if (!probeRep.ok) {
+        {
+          const activeIcPid = probeRep.ok && probeRep.value?.primitiveId ? probeRep.value.primitiveId : oldIc.primitiveId;
           const rmRes = await eda.sch_SourcePrimitiveComponent.remove({
             ...identity,
-            primitiveId: oldIc.primitiveId,
+            primitiveId: activeIcPid,
             withWires: true,
           });
           if (!rmRes.ok) throw new Error("Failed removing old IC: " + JSON.stringify(rmRes.error));
@@ -279,6 +280,9 @@ export async function executeL2CrossModelEco(
               else if (pin.side === "right") ex += len;
               else if (pin.side === "top") ey += len;
               else if (pin.side === "bottom") ey -= len;
+              else if (pin.rotation === 180) ex -= len;
+              else if (pin.rotation === 90) ey += len;
+              else if (pin.rotation === 270) ey -= len;
               else ex += len;
               const wRes = await eda.sch_SourcePrimitiveWire.add({
                 ...identity,
@@ -345,20 +349,21 @@ export async function executeL2CrossModelEco(
           const schDrcPostRaw = await eda.sch_Drc.check(false, false, true);
           const schDrcAfterCount = Array.isArray(schDrcPostRaw) ? schDrcPostRaw.length : (schDrcPostRaw ? 0 : 1);
 
-          // Verify schematic netlist connections on U1, R1, R2
+          // Verify schematic netlist connections on U1, R1, R2 (JLCEDA 2.0.0 stores components as an object & pinInfoMap)
           const netlistRaw = await eda.sch_Netlist.getNetlist("JLCEDA").catch(() => null);
           const verifiedNetConnections = {};
           if (typeof netlistRaw === "string") {
             try {
               const nl = JSON.parse(netlistRaw);
-              const compsList = nl?.components || Object.values(nl || {});
-              if (Array.isArray(compsList)) {
-                for (const c of compsList) {
-                  const dName = c?.props?.Designator || c?.designator || c?.name;
-                  if ([designator, fbTopDesignator, fbBottomDesignator].includes(dName)) {
-                    const pinsObj = c?.pins || {};
-                    verifiedNetConnections[dName] = Object.entries(pinsObj).map(([k, v]) => k + ":" + (typeof v === "string" ? v : v?.net || ""));
-                  }
+              const rawComps = nl?.components || nl || {};
+              const compsList = Array.isArray(rawComps) ? rawComps : Object.values(rawComps);
+              for (const c of compsList) {
+                const dName = c?.props?.Designator || c?.designator || c?.name;
+                if ([designator, fbTopDesignator, fbBottomDesignator].includes(dName)) {
+                  const pinsObj = c?.pinInfoMap || c?.pins || {};
+                  verifiedNetConnections[dName] = Object.entries(pinsObj).map(
+                    ([k, v]) => k + ":" + (typeof v === "string" ? v : v?.net || ""),
+                  );
                 }
               }
             } catch {}
@@ -470,9 +475,16 @@ export async function executeL2CrossModelEco(
                   for (const r of rItems) {
                     if (!r?.start || !r?.end || !r?.net) continue;
                     const x1 = r.start.x, y1 = r.start.y, x2 = r.end.x, y2 = r.end.y;
-                    if (Math.abs(x1 - x2) > 0.1 && Math.abs(y1 - y2) > 0.1) {
-                      const s1 = await eda.pcb_PrimitiveLine.create(r.net, 1, x1, y1, x2, y1, 10).catch(() => null);
-                      const s2 = await eda.pcb_PrimitiveLine.create(r.net, 1, x2, y1, x2, y2, 10).catch(() => null);
+                    if (pass === 2) {
+                      if (Math.hypot(x2 - x1, y2 - y1) > 0.1) {
+                        const s1 = await eda.pcb_PrimitiveLine.create(r.net, 1, x1, y1, x2, y2, 10).catch(() => null);
+                        if (s1) localRoutedSegments++;
+                      }
+                    } else if (Math.abs(x1 - x2) > 0.1 && Math.abs(y1 - y2) > 0.1) {
+                      const midX = pass === 0 ? x2 : x1;
+                      const midY = pass === 0 ? y1 : y2;
+                      const s1 = await eda.pcb_PrimitiveLine.create(r.net, 1, x1, y1, midX, midY, 10).catch(() => null);
+                      const s2 = await eda.pcb_PrimitiveLine.create(r.net, 1, midX, midY, x2, y2, 10).catch(() => null);
                       if (s1) localRoutedSegments++;
                       if (s2) localRoutedSegments++;
                     } else if (Math.abs(x1 - x2) > 0.1 || Math.abs(y1 - y2) > 0.1) {
@@ -528,7 +540,7 @@ export async function executeL2CrossModelEco(
 
                 const markers = afterFull
                   .filter(c => ecoSet.has(c.designator))
-                  .map(c => ({ type: "circle", cx: c.x, cy: c.y, r: 55 }));
+                  .map(c => ({ type: "circle", x: c.x, y: c.y, r: 55 }));
                 if (markers.length > 0) {
                   await eda.dmt_EditorControl.generateIndicatorMarkers(
                     markers,
@@ -568,8 +580,6 @@ export async function executeL2CrossModelEco(
             rollbackReason,
           };
         }
-
-        throw new Error("Expected built-in replace() to reject non-Pin-to-Pin chip");
       `,
     });
 

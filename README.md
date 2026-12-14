@@ -50,6 +50,7 @@ pcb-eco-agent/
 │   └── pcb-eco-agent/        # Agent Skill 定义（SKILL.md）
 ├── benchmarks/
 │   └── cases/                # 3 个正常工程 + 2 个异常边界验收样例与实测记录
+├── benchmarks/real-world-showcase/ # 零手写 eco-spec 的真实场景展示工程（24V 工业网关）
 ├── docs/
 │   ├── ARCHITECTURE.md       # 系统架构与 LCEDA-Pro 实测接口边界
 │   ├── ACCEPTANCE_MATRIX.md  # 立项目标验收对照表（含 10 家模型厂商矩阵）
@@ -59,7 +60,7 @@ pcb-eco-agent/
 
 ## 四、项目当前状态（如实标注）
 
-> 当前处于 **Phase 3+ 工程与 Harness 完整闭环阶段（M1–M4 + Live GUI 直连 + 嘉立创 SMT 一键投产包 + SSE 逐 Token 流式与实时纠偏 + 5 / 5 验收案例全绿，42 / 42 自动化测试通过）**，以下状态随每次真实 Commit 同步更新：
+> 当前处于 **Phase 3+ 工程与 Harness 完整闭环阶段（M1–M4 + 通用零 Spec L2 跨型号替换 + 多模态手册提取 + Live GUI 直连 + 嘉立创 SMT 一键投产包 + 48 / 48 自动化测试与 5 / 5 验收全绿）**，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
 - [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测
@@ -69,7 +70,8 @@ pcb-eco-agent/
 - [x] **Case 03（正常）真机验收通过**：`pcb-eco derive` 从同一母版（13 颗器件）自动派生「国产现货降本版（换 `SY8113BADC`、`92.3%` 基础库、飞线 0）」与「宽温/耐压加固版（自动拒降级 `+85℃` 芯片、升级 5 颗欠耐压/扩展件为 25V/50V 基础库、`92.3%` 基础库）」，双变体三端 `13/13/13` 100% 一致、锁定区 `0 mil` 漂移、`format validate` 0 错误
 - [x] **Case 04（异常）真机验收通过**：24V 工况尝试替换 18V 耐压 `SY8113BADC` 时门禁前拦截，源 `.eprj3` SHA-256 100% 零改动
 - [x] **Case 05（异常）真机验收通过**：模拟锁定器件进入 `U1` 封装禁区（`36.1 mil < 140 mil`）后自动触发 `rollbackCommandGroup` 回滚并输出坐标级改板建议，源工程零改动
-- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **9 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
+- [x] **通用零 Spec L2 跨型号重构 + 多模态 Datasheet 提取（真机验收通过）**：无需任何手写 `eco-spec.json`，`resolveUniversalL2Input` 通过 `SCH_Netlist.getNetlist("JLCEDA")`（`pinInfoMap`）自动追踪 Buck 主控、上下分压电阻、`Vin/Vout` 轨压与锁定外设，并通过 `LIB_Device + LIB_Symbol.getGeometry` 与多模态 `eco_extract_datasheet_spec`（支持 Web 端「附手册截图」）直提任意立创 C 编号引脚与基准电压。已在自建 **18 颗器件 24V 工业 RS485 网关（无 `eco-spec.json`）** 上实测将 `TPS54331DR (8P)` 跨型号重构为国产 `SCT2430STER (C509397, 9P ESOP-8, 40V, +125℃)`：重连 7 脚（含 `Pin 7 GND` + `Pin 9 EP->GND`），重算基础库分压 `39kΩ(C23153) / 7.5kΩ(C23234)`（输出 `4.96V`，误差 `0.8%`），锁定 12 颗外设 `0 mil` 漂移，飞线 `0 -> 0`，三端 `18/18/18` 一致，`format validate` 0 错误
+- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **10 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`、`eco_extract_datasheet_spec`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
 - [x] **嘉立创 SMT 一键投产下单包**：通过 `pcb_ManufactureData` 静默接口一键导出原生 UTF-16LE（`FF FE` BOM）制表符分隔 `JLCPCB_BOM.csv`、`JLCPCB_CPL.csv`（mm）、`JLCPCB_Gerber.zip`、新手零门槛 FR-4 下单参数卡与直达嘉立创 PCB/SMT/商城配单 URL（支持 `pcb-eco export-smt` / MCP / Web 工作台一键触发）
 - [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计 + SSE 流式纠偏**：Web 工作台一键「直连当前 EDA 窗口」只读挂载 `嘉立创EDA(专业版)`，支持 `generateIndicatorMarkers` 画布高亮、**`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）**多模态视觉 `HardwareAudit/v1` 与 Token 级 SSE 流式输出（`thought.delta` / `message.delta`）及运行中实时纠偏（Steer）
 - [x] **全球 10 家模型厂商动态拉取与 Harness v2**：支持 10 厂商三大协议（OpenAI 兼容 8 家 / Anthropic / Gemini）、`/api/v1/vendors/:id/models` 实时发现新模型（已默认点亮 `DeepSeek-V4.1-Flash` 与 `DeepSeek-V4-Pro`）、Pi 树形分支会话、OpenCode 死循环/权限护栏与 KV 前缀缓存优化（实测 DeepSeek 缓存命中 71%）
@@ -83,8 +85,9 @@ pnpm install && pnpm build && pnpm test
 # 1) Case 01 离线诊断 & 真机 L1 事务改图
 pnpm pcb-eco diagnose --project benchmarks/cases/case-01-smt-basic-costdown/project --target smt-costdown
 pnpm pcb-eco apply --project benchmarks/cases/case-01-smt-basic-costdown/project --out-project /tmp/case01-out --target smt-costdown
-# 2) Case 02 真机 L2 非 Pin-to-Pin 跨型号电源改版（支持 10 家模型 --vendor <vendor>）
+# 2) Case 02 & 零 Spec 任意立创料号跨型号电源改版（支持 10 家模型 --vendor <vendor>）
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --out-project /tmp/case02-out
+pnpm pcb-eco eco-l2 --project benchmarks/real-world-showcase/industrial-24v-iot-hub/project --candidate C509397 --vendor deepseek --out-project /tmp/showcase-out
 # 3) Case 03 真机同源母版一键派生双变体（国产现货版 + 宽温耐压加固版）
 pnpm pcb-eco derive --project benchmarks/cases/case-03-multi-variant-derive/project --spec benchmarks/cases/case-03-multi-variant-derive/eco-spec.json --out-dir /tmp/case03-out
 # 4) Case 04 异常：24V 耐压越限零改动拦截 & Case 05 异常：PCB 空间干涉自动回滚

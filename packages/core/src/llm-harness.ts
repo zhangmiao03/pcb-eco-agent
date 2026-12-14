@@ -272,8 +272,8 @@ export function buildL2Prompt(input: L2CrossModelInput): { system: string; user:
 }
 Rules:
 1. Approve ONLY if candidate Vin_max >= 1.2 * circuitMaxVinV, Iout_max >= circuitMaxIoutA, and temperature range meets requirements.
-2. Map each functional pin of the candidate IC (VIN/IN, GND, SW/LX/PH, FB/VSENSE, EN, BS/BST/BOOT) to the matching existing net name from existingPinNets.
-3. Put unused optional pins into ncPinNumbers. Never invent net names not present in existingPinNets.`;
+2. Map each functional pin of the candidate IC (VIN/IN, GND/EP, SW/LX/PH, FB/VSENSE, EN, BS/BST/BOOT) to the matching existing net name from existingPinNets. Always map exposed thermal pad EP to the existing GND net when present.
+3. Put unused optional pins (such as RT/CLK, COMP, SS) with no matching net in existingPinNets into ncPinNumbers. Never invent net names not present in existingPinNets.`;
 
   const user = JSON.stringify(input, null, 2);
   return { system, user };
@@ -325,7 +325,7 @@ export async function invokeVendorJson(params: {
         },
         body: JSON.stringify({
           model,
-          max_tokens: 1024,
+          max_tokens: 2048,
           temperature: 0,
           system: params.system,
           messages: [{ role: "user", content: params.user }],
@@ -370,6 +370,7 @@ export async function invokeVendorJson(params: {
       },
       body: JSON.stringify({
         model,
+        max_tokens: 4096,
         temperature: 0,
         messages: [
           { role: "system", content: params.system },
@@ -518,6 +519,18 @@ export async function planL2CrossModelEco(
     }
   }
 
+  // Deterministically backfill EP / GND pins if the LLM omitted them while a GND net exists
+  const gndNet = [...validNets].find((n) => /^(GND|PGND|AGND|DGND|VSS)$/i.test(n));
+  const ncPinSet = new Set(rawProposal.ncPinNumbers ?? []);
+  if (gndNet) {
+    for (const cPin of input.candidateChip.pins) {
+      if (canonicalRole(cPin.role || cPin.pinName) === "GND" && !sanitizedPinNetMap[cPin.pinNumber]) {
+        sanitizedPinNetMap[cPin.pinNumber] = gndNet;
+        ncPinSet.delete(cPin.pinNumber);
+      }
+    }
+  }
+
   const approved = rawProposal.approved && safetyViolations.length === 0;
   let dividerSolution: FeedbackDividerSolution | undefined;
 
@@ -548,7 +561,7 @@ export async function planL2CrossModelEco(
     ],
     llmReasoning: rawProposal.reasoning,
     newPinNetMap: sanitizedPinNetMap,
-    ncPinNumbers: rawProposal.ncPinNumbers ?? [],
+    ncPinNumbers: [...ncPinSet],
     dividerSolution,
     fbTopDesignator: input.fbTopDesignator,
     fbBottomDesignator: input.fbBottomDesignator,

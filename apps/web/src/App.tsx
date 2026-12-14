@@ -18,6 +18,7 @@ import type {
   ApprovalResolutionDecision,
   BootstrapPayload,
   ConversationSummary,
+  DatasheetImagePayload,
   HarnessArtifact,
   HarnessExecutionPolicy,
   HarnessRun,
@@ -73,6 +74,7 @@ export function App() {
   const [exportingSmt, setExportingSmt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [resolvingApproval, setResolvingApproval] = useState(false);
+  const [datasheetImage, setDatasheetImage] = useState<DatasheetImagePayload | null>(null);
 
   const sseRef = useRef<EventSource | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
@@ -243,8 +245,12 @@ export function App() {
   }) {
     const text = (override?.text ?? prompt).trim();
     if (!text) return;
+    const attachedImg = datasheetImage;
     setBusy(true);
-    if (!override) setPrompt("");
+    if (!override) {
+      setPrompt("");
+      setDatasheetImage(null);
+    }
 
     try {
       let targetConvId = override?.forceNew ? null : activeConvId;
@@ -284,6 +290,15 @@ export function App() {
             baseUrl: baseUrlOverride.trim() || undefined,
             sessionApiKey: sessionApiKey || undefined,
             executionPolicy,
+            ...(attachedImg
+              ? {
+                  datasheetImage: {
+                    mimeType: attachedImg.mimeType,
+                    base64: attachedImg.base64,
+                    label: attachedImg.label,
+                  },
+                }
+              : {}),
           }),
         },
       );
@@ -717,6 +732,8 @@ export function App() {
                 onAttachLiveEda={() => void handleAttachLiveEda()}
                 frozenTools={boot?.frozenMcpTools ?? []}
                 starters={boot?.starters ?? []}
+                datasheetImage={datasheetImage}
+                onDatasheetImageChange={setDatasheetImage}
                 disabled={busy}
                 popoverPlacement="down"
                 onSubmit={() => void startOrSendPrompt({ text: prompt, forceNew: true })}
@@ -725,7 +742,7 @@ export function App() {
               <div>
                 <div className="starter-section-title">
                   <span>典型硬件供应链与异常门禁实测场景（点击直接发起 Agent Run）</span>
-                  <span className="mono">3 正常 + 2 异常边界</span>
+                  <span className="mono">4 正常 + 2 异常边界</span>
                 </div>
                 <div className="starter-grid">
                   {(boot?.starters ?? []).map((s) => {
@@ -897,6 +914,8 @@ export function App() {
                 onAttachLiveEda={() => void handleAttachLiveEda()}
                 frozenTools={boot?.frozenMcpTools ?? []}
                 starters={boot?.starters ?? []}
+                datasheetImage={datasheetImage}
+                onDatasheetImageChange={setDatasheetImage}
                 disabled={busy}
                 placeholder="继续追问或调整约束（例如：改成 24V 输入、输出调到 5.0V、要求 +125℃ 宽温、仅保留只读方案...）"
                 onSubmit={() => void startOrSendPrompt({ text: prompt })}

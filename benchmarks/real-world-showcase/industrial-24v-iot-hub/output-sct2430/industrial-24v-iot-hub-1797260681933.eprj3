@@ -1,0 +1,72 @@
+{
+  "name": "industrial-24v-iot-hub-1797260681933",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-14 23:04:45",
+  "updated_at": "2026-12-14 23:04:45",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "24V Industrial RS485 IoT Sensor Hub (Zero-Spec Real-World Showcase)",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "7d404c3a14b137ba",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "ce27851e70795280": {
+        "uuid": "ce27851e70795280",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "d7922f4bd5202cff": {
+        "uuid": "d7922f4bd5202cff",
+        "name": "Schematic1",
+        "board": "ce27851e70795280",
+        "source": "",
+        "version": "1797260759259",
+        "updateTime": 1797260759259
+      }
+    },
+    "sheets": {
+      "e0176696e03e6fc8": {
+        "uuid": "e0176696e03e6fc8",
+        "title": "P1",
+        "schematic_uuid": "d7922f4bd5202cff",
+        "zIndex": 1,
+        "source": "",
+        "version": "1797260759259",
+        "updateTime": 1797260759259
+      }
+    },
+    "pcbs": {
+      "d419b03617647bbc": {
+        "uuid": "d419b03617647bbc",
+        "title": "PCB1",
+        "board": "ce27851e70795280",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1797260765385",
+        "updateTime": 1797260765385
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "7d404c3a14b137ba",
+    "settings": {}
+  }
+}

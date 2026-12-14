@@ -9,3 +9,4 @@ export * from "./llm-tool-adapter.js";
 export * from "./harness-guards.js";
 export * from "./agent-loop.js";
 export * from "./harness-protocol.js";
+export * from "./datasheet-extractor.js";

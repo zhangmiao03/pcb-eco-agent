@@ -504,11 +504,10 @@ body,
 
 .composer-bottom {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
   margin-top: 6px;
-  flex-wrap: wrap;
 }
 
 .composer-chips {
@@ -516,6 +515,8 @@ body,
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
 }
 
 .c-chip {

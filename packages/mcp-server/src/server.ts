@@ -4,8 +4,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   auditLockedZoneDrift,
+  buildRegulatorContextFromJlcDevice,
   DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
+  extractRegulatorContextFromDatasheet,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
   GLOBAL_MODEL_VENDORS,
@@ -26,7 +28,9 @@ import {
   formatMultiVariantMarkdown,
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
+  LcedaCliClient,
   readEprj3Project,
+  resolveUniversalL2Input,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 
@@ -308,16 +312,18 @@ export function createPcbEcoMcpServer(): McpServer {
     },
   );
 
-  // 5. L2 Non-Pin-to-Pin Cross-Model IC ECO (Plan Dry-Run or Live Execute)
+  // 5. L2 Non-Pin-to-Pin Cross-Model IC ECO (Plan Dry-Run or Live Execute, with optional Zero-Spec Netlist Discovery)
   server.registerTool(
     "eco_plan_and_apply_l2",
     {
       title: "Plan or Execute L2 Non-Pin-to-Pin Cross-Model IC ECO",
       description:
-        "Plan (dryRun=true) or execute (dryRun=false) a non-Pin-to-Pin cross-model IC replacement (e.g., TI TPS54331DR 8-pin -> Silergy SY8113BADC 6-pin). Enforces deterministic electrical safety margins (Vin_max >= 1.2 * circuitMaxVinV, current, temp range), recalculates Basic Part feedback resistors (<1% error), rewires schematic pins, routes local PCB ECO fence traces to 0 ratlines, and rolls back automatically on courtyard collision.",
+        "Plan (dryRun=true) or execute (dryRun=false) a non-Pin-to-Pin cross-model IC replacement (e.g., TI TPS54331DR 8-pin -> Silergy SY8113BADC 6-pin or SCT2430STER 9-pin). Accepts either specPath OR zero-spec candidateLcscId (auto-tracing Buck topology & divider from live schematic netlist). Enforces 1.2x Vin derating, temp ceiling, <1% Basic Part divider recalculation, local PCB fence routing, and collision rollback.",
       inputSchema: {
         projectPath: z.string().min(1).describe("Absolute path to the source .eprj3 directory"),
-        specPath: z.string().min(1).describe("Absolute path to the L2 eco-spec.json file"),
+        specPath: z.string().optional().describe("Optional path to L2 eco-spec.json; omit when using candidateLcscId zero-spec mode"),
+        candidateLcscId: z.string().optional().describe("Target replacement LCSC part number (e.g. C509397 or C78989) for zero-spec auto-discovery"),
+        targetDesignator: z.string().optional().describe("Target regulator designator (auto-detected if omitted, e.g. U1)"),
         outputProjectPath: z.string().optional().describe("Output directory for refactored .eprj3 project"),
         vendor: VENDOR_SCHEMA.describe("LLM vendor or 'deterministic' for zero-API-key kernel verification"),
         model: z.string().optional().describe("Optional model ID override for the chosen vendor"),
@@ -326,6 +332,19 @@ export function createPcbEcoMcpServer(): McpServer {
           .positive()
           .optional()
           .describe("Optional Vin override (e.g. 24V to test electrical safety violation rejection)"),
+        overrideVoutV: z
+          .number()
+          .positive()
+          .optional()
+          .describe("Optional Vout override in Volts"),
+        requiredTempMaxC: z
+          .number()
+          .optional()
+          .describe("Optional required max temperature in Celsius (e.g. 125)"),
+        datasheetText: z
+          .string()
+          .optional()
+          .describe("Optional candidate IC datasheet text excerpt to enrich parameters"),
         simulateCollision: z
           .boolean()
           .default(false)
@@ -333,7 +352,7 @@ export function createPcbEcoMcpServer(): McpServer {
         dryRun: z
           .boolean()
           .default(false)
-          .describe("If true, only run cross-datasheet safety planning & divider solver without launching LCEDA-Pro"),
+          .describe("If true, only run cross-datasheet safety planning & divider solver without mutating output"),
       },
       annotations: {
         readOnlyHint: false,
@@ -343,22 +362,51 @@ export function createPcbEcoMcpServer(): McpServer {
     async ({
       projectPath,
       specPath,
+      candidateLcscId,
+      targetDesignator,
       outputProjectPath,
       vendor,
       model,
       overrideVinV,
+      overrideVoutV,
+      requiredTempMaxC,
+      datasheetText,
       simulateCollision,
       dryRun,
     }) => {
       try {
-        const rawSpec = JSON.parse(readFileSync(resolve(specPath), "utf8")) as L2CrossModelInput & {
-          lockedDesignators?: string[];
-        };
-        const { lockedDesignators = [], ...input } = rawSpec;
-        if (overrideVinV !== undefined) {
-          input.circuitMaxVinV = overrideVinV;
-        }
         const resolvedVendor = resolveOptionalVendor(vendor);
+        let input: L2CrossModelInput;
+        let lockedDesignators: string[] = [];
+
+        if (specPath && !candidateLcscId) {
+          const rawSpec = JSON.parse(readFileSync(resolve(specPath), "utf8")) as L2CrossModelInput & {
+            lockedDesignators?: string[];
+          };
+          const { lockedDesignators: specLocked = [], ...rest } = rawSpec;
+          input = rest;
+          lockedDesignators = specLocked;
+        } else if (candidateLcscId) {
+          const resolvedL2 = await resolveUniversalL2Input({
+            projectPath,
+            candidateLcscId,
+            targetDesignator,
+            overrideVinV,
+            overrideVoutV,
+            requiredTempMaxC,
+            datasheetText,
+            vendor: resolvedVendor,
+            model,
+          });
+          input = resolvedL2.input;
+          lockedDesignators = resolvedL2.lockedDesignators;
+        } else {
+          throw new Error("eco_plan_and_apply_l2 requires either specPath or candidateLcscId");
+        }
+
+        if (overrideVinV !== undefined) input.circuitMaxVinV = overrideVinV;
+        if (overrideVoutV !== undefined) input.circuitTargetVoutV = overrideVoutV;
+        if (requiredTempMaxC !== undefined) input.requiredTempMaxC = requiredTempMaxC;
 
         if (dryRun) {
           const plan = await planL2CrossModelEco(input, {
@@ -603,6 +651,117 @@ export function createPcbEcoMcpServer(): McpServer {
           content: [
             { type: "text", text: summary },
             { type: "text", text: `\n\`\`\`json\n${JSON.stringify(pack, null, 2)}\n\`\`\`` },
+          ],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 10. Datasheet & LCSC Device Spec Extractor (Read-only)
+  server.registerTool(
+    "eco_extract_datasheet_spec",
+    {
+      title: "Extract Regulator Datasheet Specs & Pin Geometry",
+      description:
+        "Extract structured Buck/LDO regulator specs (Vin_min/max, Iout_max, Vref, temp range, and pin roles) from an LCSC C-ID via live LCEDA-Pro LIB_Device + LIB_Symbol.getGeometry and/or a datasheet text/image excerpt.",
+      inputSchema: {
+        candidateLcscId: z.string().optional().describe("Optional LCSC part number (e.g. C509397)"),
+        live: z.boolean().default(false).describe("Query running local LCEDA-Pro LIB_Device & LIB_Symbol API"),
+        datasheetText: z.string().optional().describe("Optional datasheet text excerpt"),
+        datasheetImageBase64: z.string().optional().describe("Optional base64-encoded datasheet screenshot"),
+        datasheetImageMimeType: z.string().default("image/png").describe("MIME type of datasheet image"),
+        vendor: VENDOR_SCHEMA.describe("Optional multimodal LLM vendor or 'deterministic'"),
+        model: z.string().optional().describe("Optional model ID override"),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+      },
+    },
+    async ({
+      candidateLcscId,
+      live,
+      datasheetText,
+      datasheetImageBase64,
+      datasheetImageMimeType,
+      vendor,
+      model,
+    }) => {
+      try {
+        let baseContext = undefined;
+        if (live && candidateLcscId) {
+          const client = new LcedaCliClient();
+          const sessions = await client.sessionList();
+          const alive = sessions.value?.find((s) => (s as { status?: string }).status === "alive");
+          let sid = alive?.sessionId;
+          let openedTmp = false;
+          if (!sid) {
+            const o = await client.open({ headless: true });
+            if (o.ok && o.value?.sessionId) {
+              sid = o.value.sessionId;
+              openedTmp = true;
+            }
+          }
+          if (sid) {
+            try {
+              const r = await client.invoke<{
+                name: string;
+                footprint?: string;
+                otherProperty?: Record<string, unknown>;
+                symbolPins: Array<{ pinNumber: string; pinName: string }>;
+              } | null>({
+                sessionId: sid,
+                args: { cid: candidateLcscId.trim().toUpperCase() },
+                code: `
+                  const d = await eda.lib_Device.getByLcscIds(__CLI__.args.cid);
+                  if (!d) return null;
+                  const sym = await eda.lib_Symbol.getGeometry(d.symbolUuid, d.libraryUuid).catch(() => null);
+                  return {
+                    name: d.name,
+                    footprint: d.footprint?.displaytitle || d.otherProperty?.["Supplier Footprint"],
+                    otherProperty: d.otherProperty || {},
+                    symbolPins: (sym?.pins || []).map(p => ({ pinNumber: String(p.pinNumber), pinName: String(p.pinName || p.pinNumber) })),
+                  };
+                `,
+              });
+              if (r.ok && r.value) {
+                baseContext = buildRegulatorContextFromJlcDevice({
+                  lcscId: candidateLcscId,
+                  name: r.value.name,
+                  footprint: r.value.footprint,
+                  otherProperty: r.value.otherProperty,
+                  symbolPins: r.value.symbolPins,
+                });
+              }
+            } finally {
+              if (openedTmp) await client.sessionClose(sid, true).catch(() => null);
+            }
+          }
+        }
+
+        const out = await extractRegulatorContextFromDatasheet({
+          vendor: resolveOptionalVendor(vendor),
+          model,
+          datasheetText,
+          datasheetImage: datasheetImageBase64
+            ? { mimeType: datasheetImageMimeType, base64: datasheetImageBase64, label: "datasheet" }
+            : undefined,
+          baseContext,
+        });
+
+        const summary = [
+          `# Extracted Regulator Datasheet Spec: ${out.context.partName} (${out.context.lcscId})`,
+          `- Extractor: ${out.modelUsed}`,
+          `- Package: ${out.context.footprint} (${out.context.pins.length} pins)`,
+          `- Ratings: Vin=${out.context.vinMinV}V~${out.context.vinMaxV}V, Iout=${out.context.ioutMaxA}A, Vref=${out.context.vrefV}V, Temp=${out.context.tempMinC}℃~+${out.context.tempMaxC}℃`,
+        ].join("\n");
+
+        return {
+          content: [
+            { type: "text", text: summary },
+            { type: "text", text: `\n\`\`\`json\n${JSON.stringify(out, null, 2)}\n\`\`\`` },
           ],
         };
       } catch (err) {

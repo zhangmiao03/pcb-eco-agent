@@ -443,6 +443,13 @@ export interface ConversationSummary {
   runIds: string[];
 }
 
+export interface DatasheetImagePayload {
+  mimeType: string;
+  base64: string;
+  label: string;
+  dataUrl: string;
+}
+
 export interface BootstrapPayload {
   workspace: {
     id: string;

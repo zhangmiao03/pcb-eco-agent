@@ -100,6 +100,7 @@ flowchart TB
 | `DMT_EditorControl.getCurrentRenderedAreaImage` | ✅ 实测通过：返回当前画布渲染区域 `image/png` `Blob`（在 22 颗器件原理图上实测输出 `180.7 KB` 清晰 PNG） | 支撑 Live GUI 画布快照预览与 `DeepSeek-V4.1-Flash` 多模态视觉 `HardwareAudit/v1` |
 | `SCH_PrimitiveComponent.getAll("part")` | ✅ 实测通过（须先 `openDocument(pageUuid)` 激活图页，且 `ISCH_PrimitiveComponent.getState_*` 为同步 getter） | 支撑 `live-gui-bridge.ts` 只读挂载 `origin: "user"` 窗口并在 `finally` 中恢复原激活标签页 |
 | `PCB_ManufactureData.getBomFile` / `getPickAndPlaceFile` / `getGerberFile` / `*OrderUrl` | ✅ 实测通过：须先激活 PCB；`csv` 导出为带 `FF FE` BOM 的 UTF-16LE 制表符文本；`getPcbOrderUrl` / `getSmtComponentsOrderUrl` / `getComponentsOrderUrl` 静默返回嘉立创预传下单页 URL（注意 `getManufactureData()` 仅私有部署可用，不依赖） | 支撑 `manufacture-exporter.ts`、`eco_export_smt_pack`、`pcb-eco export-smt` 与工作台「投产下单包」面板 |
+| `SCH_Netlist.getNetlist("JLCEDA")` + `LIB_Symbol.getGeometry` | ✅ 实测通过：`2.0.0` 网表 `components` 为对象字典且引脚连接位于 `pinInfoMap`（非 `pins`）；`LIB_Symbol.getGeometry(symbolUuid, libraryUuid)` 可无需打开编辑器标签页直接返回任意立创 C 编号完整引脚表（含 9 脚 `ESOP-8` 散热焊盘 `EP`） | 支撑 `universal-l2-resolver.ts` 零 `eco-spec.json` 自动追踪 Buck 主控、FB 分压电阻、`Vin/Vout` 轨压与多引脚自重构 |
 
 ---
 
@@ -110,7 +111,7 @@ Web 工作台采用三栏式 **Agent Harness 交付架构**（左侧可折叠任
 1. **资源与可恢复状态机**：`Conversation -> Message / Run -> RunEvent (SSE) -> Approval -> Immutable Artifact`。
    - `Run` 状态流转：`queued -> running -> waiting_approval -> running -> reviewing -> completed | blocked | rolled_back | failed`。
 2. **每 Run 冻结 MCP 工具合同（`tools_allow`）与 Fail-Closed 供应商边界**：
-   - 每个 `Run` 启动时冻结精确的 **9 个** MCP 工具白名单（`eco_diagnose_eprj3`、`eco_solve_feedback_divider`、`eco_plan_and_apply_l2`、`eco_apply_l1_costdown`、`eco_derive_variants`、`eco_verify_three_way`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`）；
+   - 每个 `Run` 启动时冻结精确的 **10 个** MCP 工具白名单（`eco_diagnose_eprj3`、`eco_solve_feedback_divider`、`eco_plan_and_apply_l2`、`eco_apply_l1_costdown`、`eco_derive_variants`、`eco_verify_three_way`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`、`eco_extract_datasheet_spec`）；
    - 模型可见性与密钥就绪态严格解耦：若用户选择未配置 API Key 的模型厂商，Harness 直接显式阻断并说明原因，**绝不静默回退到其他模型供应商**；通过 `GET /api/v1/vendors/:id/models` 动态拉取各厂商最新模型（默认启用 `DeepSeek-V4.1-Flash` 1M 多模态模型并支持 `effort: low|high|max`），并通过 OpenAI 兼容 SSE 流式协议（`stream: true` + `stream_options.include_usage`）向前端推送 `thought.delta` 与 `message.delta`。
 3. **`ExecutionPlan/v1` 审批暂停与恢复（Pause & Resume）**：
    - 涉及 `.eprj3` 改图的高风险操作默认生成含红绿 Diff 预览与锁定区清单的 `ExecutionPlan/v1`，发出 `approval.required` 事件并暂停；用户批准后通过 `POST /api/v1/runs/:id/resume` 恢复同一 `Run`。

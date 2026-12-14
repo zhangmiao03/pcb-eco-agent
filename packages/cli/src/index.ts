@@ -19,6 +19,7 @@ import {
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
   readEprj3Project,
+  resolveUniversalL2Input,
 } from "@pcb-eco/eda-bridge";
 import { startWorkbenchServer } from "./workbench-server.js";
 import {
@@ -35,7 +36,7 @@ function printHelp(): void {
 Usage:
   pcb-eco diagnose   --project <eprj3-dir-or-file> [options]
   pcb-eco apply      --project <eprj3-dir-or-file> --out-project <dir> [options]
-  pcb-eco eco-l2     --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
+  pcb-eco eco-l2     --project <eprj3-dir-or-file> [--spec <eco-spec.json> | --candidate <C-ID>] [options]
   pcb-eco derive     --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
   pcb-eco export-smt [--project <eprj3-dir-or-file>] --out-dir <dir> [--no-order-urls] [--json]
   pcb-eco serve      [--port 3180] [--host 127.0.0.1]
@@ -44,10 +45,15 @@ Usage:
 Options:
   --project <path>        Target .eprj3 folder or manifest file (required)
   --out-project <dir>     Output directory for refactored .eprj3 project (for apply/eco-l2)
-  --spec <file>           L2 cross-model ECO spec JSON (for eco-l2)
+  --spec <file>           L2 cross-model ECO spec JSON (optional when --candidate is passed)
+  --candidate <C-ID>      Zero-spec candidate LCSC C-ID (e.g. C509397) discovered via SCH_Netlist
+  --designator <refdes>   Optional Buck IC designator (auto-detected if omitted)
   --vendor <vendor>       LLM vendor: openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral
   --model <name>          Override model name for selected vendor
-  --override-vin <volts>  Override circuit max Vin (for Case 04 electrical margin rejection test)
+  --override-vin <volts>  Override circuit max Vin (for Case 04 or custom rail verification)
+  --override-vout <volts> Override target regulated Vout in Volts
+  --temp-max <celsius>    Required maximum operating temperature (e.g. 125)
+  --datasheet-text <txt>  Optional datasheet excerpt to override/enrich chip parameters
   --simulate-collision    Simulate locked-component courtyard collision (for Case 05 rollback test)
   --target <profile>      smt-costdown | domestic-stock | wide-temp-margin (default: smt-costdown)
   --snapshot <file>       Optional offline device-snapshot.json path (auto-detected if sibling exists)
@@ -171,17 +177,9 @@ async function runApply(flags: Record<string, string | boolean>): Promise<void> 
 async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> {
   const projectArg = typeof flags.project === "string" ? flags.project : undefined;
   const specArg = typeof flags.spec === "string" ? flags.spec : undefined;
-  if (!projectArg || !specArg) {
-    throw new Error("eco-l2 requires --project <eprj3-dir> and --spec <eco-spec.json>");
-  }
-
-  const rawSpec = JSON.parse(readFileSync(resolve(specArg), "utf8")) as L2CrossModelInput & {
-    lockedDesignators?: string[];
-  };
-  const { lockedDesignators = [], ...input } = rawSpec;
-
-  if (typeof flags["override-vin"] === "string") {
-    input.circuitMaxVinV = Number(flags["override-vin"]);
+  const candidateArg = typeof flags.candidate === "string" ? flags.candidate : undefined;
+  if (!projectArg || (!specArg && !candidateArg)) {
+    throw new Error("eco-l2 requires --project <eprj3-dir> and either --spec <eco-spec.json> or --candidate <LCSC-C-ID>");
   }
 
   const vendor =
@@ -189,6 +187,40 @@ async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> 
       ? (flags.vendor as GlobalModelVendorId)
       : undefined;
   const model = typeof flags.model === "string" ? flags.model : undefined;
+  const overrideVinV = typeof flags["override-vin"] === "string" ? Number(flags["override-vin"]) : undefined;
+  const overrideVoutV = typeof flags["override-vout"] === "string" ? Number(flags["override-vout"]) : undefined;
+  const requiredTempMaxC = typeof flags["temp-max"] === "string" ? Number(flags["temp-max"]) : undefined;
+
+  let input: L2CrossModelInput;
+  let lockedDesignators: string[] = [];
+
+  if (specArg && !candidateArg) {
+    const rawSpec = JSON.parse(readFileSync(resolve(specArg), "utf8")) as L2CrossModelInput & {
+      lockedDesignators?: string[];
+    };
+    const { lockedDesignators: specLocked = [], ...rest } = rawSpec;
+    input = rest;
+    lockedDesignators = specLocked;
+  } else {
+    const resolvedL2 = await resolveUniversalL2Input({
+      projectPath: projectArg,
+      candidateLcscId: candidateArg!,
+      targetDesignator: typeof flags.designator === "string" ? flags.designator : undefined,
+      overrideVinV,
+      overrideVoutV,
+      requiredTempMaxC,
+      datasheetText: typeof flags["datasheet-text"] === "string" ? flags["datasheet-text"] : undefined,
+      vendor,
+      model,
+    });
+    input = resolvedL2.input;
+    lockedDesignators = resolvedL2.lockedDesignators;
+  }
+
+  if (overrideVinV !== undefined) input.circuitMaxVinV = overrideVinV;
+  if (overrideVoutV !== undefined) input.circuitTargetVoutV = overrideVoutV;
+  if (requiredTempMaxC !== undefined) input.requiredTempMaxC = requiredTempMaxC;
+
   const outputProjectPath =
     typeof flags["out-project"] === "string" ? resolve(flags["out-project"]) : undefined;
 

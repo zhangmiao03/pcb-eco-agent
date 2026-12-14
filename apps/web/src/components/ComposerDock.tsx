@@ -1,17 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Blocks,
   Cpu,
   Eye,
   FolderOpen,
+  ImagePlus,
   Link2,
   Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 import type {
+  DatasheetImagePayload,
   HarnessExecutionPolicy,
   LiveEdaConnectionStatus,
   ReasoningEffortLevel,
@@ -47,6 +50,8 @@ interface Props {
   onAttachLiveEda?: () => void;
   frozenTools: string[];
   starters: StarterScenario[];
+  datasheetImage?: DatasheetImagePayload | null;
+  onDatasheetImageChange?: (img: DatasheetImagePayload | null) => void;
   disabled?: boolean;
   placeholder?: string;
   popoverPlacement?: "up" | "down";
@@ -98,6 +103,8 @@ export function ComposerDock({
   onAttachLiveEda,
   frozenTools,
   starters,
+  datasheetImage,
+  onDatasheetImageChange,
   disabled,
   placeholder,
   popoverPlacement = "up",
@@ -106,6 +113,26 @@ export function ComposerDock({
   const [openPopover, setOpenPopover] = useState<"project" | "policy" | "model" | "mcp" | null>(
     null,
   );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !onDatasheetImageChange) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (!m) return;
+      onDatasheetImageChange({
+        mimeType: m[1],
+        base64: m[2],
+        label: file.name,
+        dataUrl,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
 
   useEffect(() => {
     if (!openPopover) return;
@@ -567,6 +594,45 @@ export function ComposerDock({
           )}
         </div>
 
+        {datasheetImage && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "6px 10px",
+              margin: "0 0 6px",
+              borderRadius: 8,
+              background: "#f8fafc",
+              border: "1px solid #cbd5e1",
+              fontSize: 12,
+            }}
+          >
+            <img
+              src={datasheetImage.dataUrl}
+              alt={datasheetImage.label}
+              style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 4 }}
+            />
+            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              已附器件规格书截图：<strong>{datasheetImage.label}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => onDatasheetImageChange?.(null)}
+              style={{
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                padding: 2,
+                color: "var(--ink-3)",
+              }}
+              aria-label="移除规格书截图"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         <textarea
           className="composer-textarea"
           rows={2}
@@ -621,6 +687,27 @@ export function ComposerDock({
               <Blocks size={13} />
               MCP ({frozenTools.length})
             </button>
+
+            {onDatasheetImageChange && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  style={{ display: "none" }}
+                  onChange={handleFileChange}
+                />
+                <button
+                  type="button"
+                  className={`c-chip ${datasheetImage ? "active" : ""}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="上传候选 IC 的 Datasheet 规格书或引脚定义截图（多模态视觉提取参数）"
+                >
+                  <ImagePlus size={13} />
+                  {datasheetImage ? "已附手册截图" : "附手册截图"}
+                </button>
+              </>
+            )}
           </div>
 
           <button

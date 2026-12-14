@@ -489,6 +489,15 @@ export async function startWorkbenchServer(options: {
               specPath: join(casesRoot, "case-02-power-non-p2p-eco/eco-spec.json"),
               badge: "SHA-256 零损坏",
             },
+            {
+              id: "showcase-24v",
+              tag: "零 Spec 实战 · 24V 工业网关换国产 40V 芯洲",
+              title: "无需手写 eco-spec：自动追踪 24V→5V 网表，TPS54331 (8脚) 换国产芯洲 SCT2430 (9脚 ESOP-8, C509397)",
+              prompt:
+                "当前 24V 工业物联网网关板的 U1 TPS54331DR 缺货，且不满足单国产化交付，请无需任何配置文件直接自动解析原理图网表并把 U1 替换为 40V/+125℃ 国产芯洲 SCT2430STER (C509397)，核验 24V 安全裕量与 5.0V 分压并完成局部布线。",
+              projectPath: join(REPO_ROOT, "benchmarks/real-world-showcase/industrial-24v-iot-hub/project"),
+              badge: "零 Spec · 40V 达标",
+            },
           ],
         });
         return;
@@ -557,6 +566,19 @@ export async function startWorkbenchServer(options: {
           sendJson(res, 400, { error: "Missing prompt" });
           return;
         }
+        const dsImgRaw =
+          body.datasheetImage && typeof body.datasheetImage === "object"
+            ? (body.datasheetImage as { mimeType?: unknown; base64?: unknown; label?: unknown })
+            : undefined;
+        const datasheetImage =
+          dsImgRaw && typeof dsImgRaw.base64 === "string" && dsImgRaw.base64.trim().length > 0
+            ? {
+                mimeType: typeof dsImgRaw.mimeType === "string" ? dsImgRaw.mimeType : "image/png",
+                base64: dsImgRaw.base64.trim(),
+                label: typeof dsImgRaw.label === "string" ? dsImgRaw.label : "datasheet.png",
+              }
+            : undefined;
+
         const out = await harness.submitMessage({
           conversationId: decodeURIComponent(convMsgMatch[1]),
           prompt,
@@ -579,6 +601,8 @@ export async function startWorkbenchServer(options: {
             typeof body.executionPolicy === "string"
               ? (body.executionPolicy as HarnessExecutionPolicy)
               : "plan_approval",
+          datasheetImage,
+          datasheetText: typeof body.datasheetText === "string" ? body.datasheetText : undefined,
         });
         sendJson(res, 201, out);
         return;

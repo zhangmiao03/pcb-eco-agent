@@ -162,6 +162,8 @@ export interface HarnessRunTiming {
 export interface ParsedHardwareIntent {
   intent: HarnessIntentKind;
   targetProfile: EcoVariantTarget;
+  candidateLcscId?: string;
+  targetDesignator?: string;
   overrideVinV?: number;
   overrideVoutV?: number;
   overrideTempMaxC?: number;
@@ -180,6 +182,7 @@ export const FROZEN_HARNESS_MCP_TOOLS = [
   "eco_inspect_live_eda",
   "eco_highlight_live_canvas",
   "eco_export_smt_pack",
+  "eco_extract_datasheet_spec",
 ] as const;
 
 export function sha256Hex(content: string): string {
@@ -213,7 +216,7 @@ export function parseHardwarePromptIntent(
   let overrideVinV: number | undefined;
   const vinPatterns = [
     /(?:vin|输入电压|输入|供电|母线)\s*(?:改成|升到|提高到|设为|=|为|:|：)?\s*(\d+(?:\.\d+)?)\s*v/i,
-    /(\d+(?:\.\d+)?)\s*v\s*(?:输入|供电|母线|工况)/i,
+    /(\d+(?:\.\d+)?)\s*v\s*(?:工业|直流|dc|高压|电源)?\s*(?:输入|供电|母线|工况)/i,
   ];
   for (const re of vinPatterns) {
     const m = text.match(re);
@@ -246,6 +249,19 @@ export function parseHardwarePromptIntent(
     }
   }
 
+  // Extract optional target IC designator (e.g. "U1", "U3") & candidate LCSC C-ID (e.g. "C509397")
+  const desMatch = text.match(/\b(U\d+)\b/i);
+  const targetDesignator = desMatch ? desMatch[1].toUpperCase() : undefined;
+
+  let candidateLcscId: string | undefined;
+  const lcscMatch = text.match(/\b(C\d{4,10})\b/i);
+  if (
+    lcscMatch &&
+    /换|替|改用|候选|sct|tps|sy8|mp1|jw5|xl1|芯片|主控|buck|candidate|\bU\d+\b/i.test(text)
+  ) {
+    candidateLcscId = lcscMatch[1].toUpperCase();
+  }
+
   // Extract explicit max operating temperature (e.g. "+125℃", "125度", "125C", "85℃")
   let overrideTempMaxC: number | undefined;
   const tempMatch = text.match(/\+?\s*(85|105|125|150)\s*(?:℃|°c|度|c\b)/i);
@@ -259,7 +275,7 @@ export function parseHardwarePromptIntent(
   let targetProfile: EcoVariantTarget = context.defaultTarget ?? "smt-costdown";
   if (/宽温|耐压加固|工业级|wide[- ]?temp/i.test(text)) {
     targetProfile = "wide-temp-margin";
-  } else if (/国产|现货|平替|缺货|sy8113|tps54331|domestic/i.test(text)) {
+  } else if (/国产|现货|平替|缺货|sy8113|sct2430|tps54331|domestic/i.test(text)) {
     targetProfile = "domestic-stock";
   } else if (/基础库|降本|换料费|smt|costdown/i.test(text)) {
     targetProfile = "smt-costdown";
@@ -274,14 +290,15 @@ export function parseHardwarePromptIntent(
     intent = "derive_multi_variant";
   } else if (/导出下单|生产包|投产包|制造文件|gerber|坐标文件|pick\s*and\s*place|\bcpl\b|smt\s*下单|一键下单|配单链接/i.test(text)) {
     intent = "export_smt_pack";
-  } else if (/只算分压|单算分压|求解分压|分压计算器/i.test(text) && !context.hasL2Spec) {
+  } else if (/只算分压|单算分压|求解分压|分压计算器/i.test(text) && !context.hasL2Spec && !candidateLcscId) {
     intent = "solve_divider";
   } else if (
     simulateCollision ||
     overrideVinV !== undefined ||
     overrideVoutV !== undefined ||
     overrideTempMaxC !== undefined ||
-    /tps54331|sy8113|跨型号|非\s*pin|非\s*p2p|电源芯片|buck|降压芯片|外围重算|分压电阻|case\s*0?[245]/i.test(
+    Boolean(candidateLcscId) ||
+    /tps54331|tps54302|sy8113|sy8205|sct2430|sct2432|mp1584|跨型号|非\s*pin|非\s*p2p|电源芯片|buck|降压芯片|外围重算|分压电阻|case\s*0?[245]/i.test(
       lower,
     ) ||
     (context.hasL2Spec && /换芯片|替换主控|改图|重算|还能用/i.test(text))
@@ -300,6 +317,8 @@ export function parseHardwarePromptIntent(
   }
 
   const parts: string[] = [`意图=${intent}`, `目标=${targetProfile}`];
+  if (targetDesignator) parts.push(`位号=${targetDesignator}`);
+  if (candidateLcscId) parts.push(`候选料号=${candidateLcscId}`);
   if (overrideVinV !== undefined) parts.push(`Vin=${overrideVinV}V`);
   if (overrideVoutV !== undefined) parts.push(`Vout=${overrideVoutV}V`);
   if (overrideTempMaxC !== undefined) parts.push(`Tmax=+${overrideTempMaxC}℃`);
@@ -309,6 +328,8 @@ export function parseHardwarePromptIntent(
   return {
     intent,
     targetProfile,
+    candidateLcscId,
+    targetDesignator,
     overrideVinV,
     overrideVoutV,
     overrideTempMaxC,
