@@ -25,6 +25,10 @@ interface Props {
   onSelectArtifact: (artifact: HarnessArtifact) => void;
   onResolveApproval: (runId: string, approvalId: string, decision: ApprovalResolutionDecision) => void;
   resolvingApproval?: boolean;
+  onSteerRun?: (
+    runId: string,
+    instruction: string,
+  ) => Promise<{ queued: boolean; queueDepth: number } | null>;
 }
 
 function SimpleMarkdown({ text }: { text: string }) {
@@ -46,6 +50,38 @@ function SimpleMarkdown({ text }: { text: string }) {
             <h3 key={idx} style={{ fontSize: 15.5, margin: "4px 0 6px" }}>
               {renderInline(trimmed.slice(4))}
             </h3>
+          );
+        }
+        if (trimmed.startsWith("## ")) {
+          return (
+            <h4 key={idx} style={{ fontSize: 14.5, fontWeight: 600, margin: "10px 0 5px" }}>
+              {renderInline(trimmed.slice(3))}
+            </h4>
+          );
+        }
+        if (trimmed.startsWith("# ")) {
+          return (
+            <h3 key={idx} style={{ fontSize: 16, fontWeight: 700, margin: "4px 0 8px" }}>
+              {renderInline(trimmed.slice(2))}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith("> ")) {
+          return (
+            <blockquote
+              key={idx}
+              style={{
+                margin: "6px 0",
+                padding: "6px 10px",
+                borderLeft: "3px solid var(--border)",
+                background: "#fafafa",
+                color: "var(--ink-2)",
+                fontSize: 12.5,
+                borderRadius: "0 8px 8px 0",
+              }}
+            >
+              {renderInline(trimmed.slice(2))}
+            </blockquote>
           );
         }
         if (trimmed.startsWith("- ") || /^\d+\.\s/.test(trimmed)) {
@@ -155,10 +191,29 @@ export function HarnessTurnCard({
   onSelectArtifact,
   onResolveApproval,
   resolvingApproval,
+  onSteerRun,
 }: Props) {
   const isLive = run.status === "queued" || run.status === "running" || run.status === "reviewing";
   const [processOpen, setProcessOpen] = useState(true);
+  const [steerInput, setSteerInput] = useState("");
+  const [steeringCount, setSteeringCount] = useState(0);
+  const [sendingSteer, setSendingSteer] = useState(false);
   const runArtifacts = artifacts.filter((a) => run.artifactIds.includes(a.artifact_id));
+
+  async function submitSteer() {
+    const trimmed = steerInput.trim();
+    if (!trimmed || !onSteerRun) return;
+    setSendingSteer(true);
+    try {
+      const res = await onSteerRun(run.run_id, trimmed);
+      if (res?.queued) {
+        setSteeringCount((c) => c + 1);
+        setSteerInput("");
+      }
+    } finally {
+      setSendingSteer(false);
+    }
+  }
 
   return (
     <div className="harness-turn">
@@ -190,9 +245,58 @@ export function HarnessTurnCard({
                 {t}
               </div>
             ))}
+            {isLive && run.streamingReasoningText && (
+              <div className="thought-note" style={{ color: "var(--ink-2)" }}>
+                {run.streamingReasoningText}
+                <span aria-hidden="true">▍</span>
+              </div>
+            )}
             {run.tools.map((t) => (
               <ToolCard key={t.tool_call_id} tool={t} />
             ))}
+            {isLive && run.executionMode === "llm_react_loop" && run.status === "running" && onSteerRun && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  marginTop: 4,
+                  padding: "6px 8px",
+                  borderRadius: 8,
+                  background: "#fafafa",
+                  border: "1px solid var(--border-light)",
+                }}
+              >
+                <input
+                  className="input"
+                  style={{ flex: 1, height: 28, fontSize: 12 }}
+                  placeholder="运行中实时纠偏 (Steer)：输入追加约束并在本轮工具结束后立即生效..."
+                  value={steerInput}
+                  disabled={sendingSteer}
+                  onChange={(e) => setSteerInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void submitSteer();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="plan-btn"
+                  style={{ fontSize: 11.5, padding: "4px 10px", whiteSpace: "nowrap" }}
+                  disabled={sendingSteer || !steerInput.trim()}
+                  onClick={() => void submitSteer()}
+                >
+                  {sendingSteer ? "注入中..." : "注入约束"}
+                </button>
+                {steeringCount > 0 && (
+                  <span className="badge badge-ok mono" style={{ whiteSpace: "nowrap" }}>
+                    已排队 {steeringCount}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -250,8 +354,12 @@ export function HarnessTurnCard({
         </div>
       )}
 
-      {/* 3. Final Assistant Answer */}
-      {run.finalAnswerMarkdown && <SimpleMarkdown text={run.finalAnswerMarkdown} />}
+      {/* 3. Final Assistant Answer or Live Streaming Delta */}
+      {run.finalAnswerMarkdown ? (
+        <SimpleMarkdown text={run.finalAnswerMarkdown} />
+      ) : isLive && run.streamingAnswerText ? (
+        <SimpleMarkdown text={`${run.streamingAnswerText} ▍`} />
+      ) : null}
 
       {/* 4. Clickable Artifact Delivery Cards */}
       {runArtifacts.length > 0 && (

@@ -14,6 +14,8 @@ import {
   executeL1EcoApply,
   executeL2CrossModelEco,
   executeMultiVariantDerive,
+  exportSmtProductionPack,
+  formatBeginnerOrderGuideMarkdown,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
   readEprj3Project,
@@ -31,12 +33,13 @@ function printHelp(): void {
   console.log(`pcb-eco — 硬件工程供应链齐套与多变体 ECO 重构 Agent CLI
 
 Usage:
-  pcb-eco diagnose --project <eprj3-dir-or-file> [options]
-  pcb-eco apply    --project <eprj3-dir-or-file> --out-project <dir> [options]
-  pcb-eco eco-l2   --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
-  pcb-eco derive   --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
-  pcb-eco serve    [--port 3180] [--host 127.0.0.1]
-  pcb-eco bench    --vendor <deterministic|all|openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral> [--model <id>] [--live-eda] [--out-dir <dir>]
+  pcb-eco diagnose   --project <eprj3-dir-or-file> [options]
+  pcb-eco apply      --project <eprj3-dir-or-file> --out-project <dir> [options]
+  pcb-eco eco-l2     --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
+  pcb-eco derive     --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
+  pcb-eco export-smt [--project <eprj3-dir-or-file>] --out-dir <dir> [--no-order-urls] [--json]
+  pcb-eco serve      [--port 3180] [--host 127.0.0.1]
+  pcb-eco bench      --vendor <deterministic|all|openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral> [--model <id>] [--live-eda] [--out-dir <dir>]
 
 Options:
   --project <path>        Target .eprj3 folder or manifest file (required)
@@ -255,6 +258,29 @@ async function runDerive(flags: Record<string, string | boolean>): Promise<void>
   }
 }
 
+async function runExportSmt(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  const outDirArg = typeof flags["out-dir"] === "string" ? flags["out-dir"] : `./smt-pack-${Date.now()}`;
+  const includeOrderUrls = !flags["no-order-urls"];
+
+  const pack = await exportSmtProductionPack({
+    projectPath: projectArg,
+    outputDir: outDirArg,
+    includeOrderUrls,
+  });
+
+  const output = flags.json
+    ? JSON.stringify(pack, null, 2) + "\n"
+    : formatBeginnerOrderGuideMarkdown(pack) + "\n";
+
+  if (typeof flags.out === "string") {
+    writeFileSync(resolve(flags.out), output, "utf8");
+    console.log(`SMT production pack guide written to ${resolve(flags.out)}`);
+  } else {
+    process.stdout.write(output);
+  }
+}
+
 async function main(): Promise<void> {
   const { command, flags } = parseFlags(process.argv.slice(2));
   if (!command || command === "-h" || command === "--help" || flags.h || flags.help) {
@@ -275,6 +301,10 @@ async function main(): Promise<void> {
   }
   if (command === "derive") {
     await runDerive(flags);
+    return;
+  }
+  if (command === "export-smt") {
+    await runExportSmt(flags);
     return;
   }
   if (command === "serve") {

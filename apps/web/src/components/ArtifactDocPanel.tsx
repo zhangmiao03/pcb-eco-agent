@@ -1,14 +1,17 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Calculator,
   Crosshair,
+  Download,
   Eraser,
+  ExternalLink,
   Eye,
   FileCode2,
   GitCompareArrows,
   LayoutGrid,
   Maximize2,
   Minimize2,
+  PackageCheck,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -19,6 +22,7 @@ import type {
   HarnessRun,
   L2Plan,
   L2Spec,
+  SmtPackArtifactPayload,
   ViewMode,
   VisualAuditArtifactPayload,
 } from "../types";
@@ -35,6 +39,8 @@ interface Props {
   liveEdaConnected?: boolean;
   highlightMessage?: string | null;
   highlighting?: boolean;
+  exportingSmt?: boolean;
+  onExportSmtPack?: () => void;
   onHighlightDesignators?: (
     items: Array<{ designator: string; level: "error" | "warn" | "info" }>,
     canvas?: "schematic" | "pcb",
@@ -42,7 +48,7 @@ interface Props {
   onClearHighlights?: () => void;
 }
 
-type PanelTab = "overview" | "bom" | "circuit" | "visual" | "report";
+type PanelTab = "overview" | "bom" | "circuit" | "visual" | "smt" | "report";
 
 export function ArtifactDocPanel({
   open,
@@ -56,6 +62,8 @@ export function ArtifactDocPanel({
   liveEdaConnected,
   highlightMessage,
   highlighting,
+  exportingSmt,
+  onExportSmtPack,
   onHighlightDesignators,
   onClearHighlights,
 }: Props) {
@@ -63,6 +71,12 @@ export function ArtifactDocPanel({
   const [fullscreen, setFullscreen] = useState(false);
   const [tab, setTab] = useState<PanelTab>("overview");
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
+
+  useEffect(() => {
+    if (selectedArtifact?.kind === "smt_pack") {
+      setTab("smt");
+    }
+  }, [selectedArtifact?.artifact_id, selectedArtifact?.kind]);
 
   if (!open) return null;
 
@@ -79,6 +93,9 @@ export function ArtifactDocPanel({
   const visualArtifact =
     (selectedArtifact?.kind === "visual_audit" ? selectedArtifact : undefined) ??
     latestReversed.find((a) => a.kind === "visual_audit");
+  const smtArtifact =
+    (selectedArtifact?.kind === "smt_pack" ? selectedArtifact : undefined) ??
+    latestReversed.find((a) => a.kind === "smt_pack");
   const mdArtifact =
     (selectedArtifact?.kind === "markdown_report" ? selectedArtifact : undefined) ??
     latestReversed.find((a) => a.kind === "markdown_report");
@@ -86,6 +103,7 @@ export function ArtifactDocPanel({
   const bomReport = bomArtifact?.payload as BomDiagnosticReport | undefined;
   const l2Payload = l2Artifact?.payload as { input: L2Spec; plan: L2Plan } | undefined;
   const visualPayload = visualArtifact?.payload as VisualAuditArtifactPayload | undefined;
+  const smtPayload = smtArtifact?.payload as SmtPackArtifactPayload | undefined;
   const flaggedBomItems = (bomReport?.items ?? [])
     .filter((i) => i.action !== "KEEP_BASIC")
     .map((i) => ({
@@ -217,6 +235,16 @@ export function ArtifactDocPanel({
             画布与视觉
           </button>
         )}
+        {smtPayload && (
+          <button
+            type="button"
+            className={`output-nav-btn ${tab === "smt" ? "active" : ""}`}
+            onClick={() => setTab("smt")}
+          >
+            <PackageCheck size={14} />
+            投产下单包
+          </button>
+        )}
         {mdArtifact && (
           <button
             type="button"
@@ -251,6 +279,48 @@ export function ArtifactDocPanel({
                   <div className="kpi-mini-val mono" style={{ color: "var(--ok)" }}>
                     ¥{bomReport.summary.estimatedFeederFeeSavedCny}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* One-Click JLCPCB / SMT Manufacturing Pack Exporter Action */}
+            {onExportSmtPack && (
+              <div
+                className="panel"
+                style={{
+                  background: "#f8fafc",
+                  borderColor: "var(--border)",
+                }}
+              >
+                <div
+                  className="panel-body"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: "10px 12px",
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    <strong>打通下单最后一公里</strong> · 一键导出嘉立创原生 BOM / CPL / Gerber 与新手 FR-4 参数卡
+                  </div>
+                  <button
+                    type="button"
+                    className="plan-btn plan-btn-primary"
+                    style={{ fontSize: 12, padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+                    disabled={exportingSmt}
+                    onClick={onExportSmtPack}
+                  >
+                    <PackageCheck size={14} />
+                    {exportingSmt ? "正在导出制造文件..." : "一键生成嘉立创 SMT 投产下单包"}
+                  </button>
+                  {highlightMessage && (
+                    <div style={{ width: "100%", fontSize: 11.5, color: "var(--ink-2)" }}>
+                      {highlightMessage}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -369,6 +439,7 @@ export function ArtifactDocPanel({
                       if (a.kind === "bom_diff") setTab("bom");
                       else if (a.kind === "l2_circuit") setTab("circuit");
                       else if (a.kind === "visual_audit") setTab("visual");
+                      else if (a.kind === "smt_pack") setTab("smt");
                       else if (a.kind === "markdown_report") setTab("report");
                     }}
                   >
@@ -564,6 +635,204 @@ export function ArtifactDocPanel({
               </div>
             </div>
           </>
+        )}
+
+        {tab === "smt" && smtPayload && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {/* 1. One-Click Direct Order Transfer URLs */}
+            <div className="panel">
+              <div className="panel-header">
+                <h4 className="panel-title">
+                  <PackageCheck size={14} color="var(--ok)" />
+                  一键直达嘉立创下单区 · {smtPayload.projectName}
+                </h4>
+                <span className="badge badge-ok mono">{smtPayload.files.length} 文件就绪</span>
+              </div>
+              <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {smtPayload.orderUrls.pcbOrderUrl && (
+                    <a
+                      href={smtPayload.orderUrls.pcbOrderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="plan-btn plan-btn-primary"
+                      style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}
+                    >
+                      <ExternalLink size={13} />
+                      直达嘉立创 PCB 下单页
+                    </a>
+                  )}
+                  {smtPayload.orderUrls.smtOrderUrl && (
+                    <a
+                      href={smtPayload.orderUrls.smtOrderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="plan-btn"
+                      style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}
+                    >
+                      <ExternalLink size={13} />
+                      直达嘉立创 SMT 贴片页
+                    </a>
+                  )}
+                  {smtPayload.orderUrls.lcscBomUrl && (
+                    <a
+                      href={smtPayload.orderUrls.lcscBomUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="plan-btn"
+                      style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}
+                    >
+                      <ExternalLink size={13} />
+                      直达立创商城 BOM 配单
+                    </a>
+                  )}
+                </div>
+                {!smtPayload.orderUrls.pcbOrderUrl &&
+                  !smtPayload.orderUrls.smtOrderUrl &&
+                  !smtPayload.orderUrls.lcscBomUrl && (
+                    <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                      当前为离线环境或空板工程，未生成在线预传下单 URL；可直接下载下方生产制造包手动上传。
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            {/* 2. Downloadable Gerber / BOM / CPL / Guide Files */}
+            <div className="panel">
+              <div className="panel-header">
+                <h4 className="panel-title">生产制造文件下载（原生格式无损导出）</h4>
+              </div>
+              <div className="panel-body" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                {smtPayload.files.map((f) => (
+                  <a
+                    key={f.filename}
+                    href={f.downloadUrl}
+                    download={f.filename}
+                    className="task-row"
+                    style={{
+                      textDecoration: "none",
+                      color: "inherit",
+                      border: "1px solid var(--border-light)",
+                      borderRadius: 10,
+                      padding: "8px 10px",
+                    }}
+                  >
+                    <Download size={14} color="var(--ink-2)" />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="mono" style={{ fontWeight: 600, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {f.filename}
+                      </div>
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>
+                        {(f.byteLength / 1024).toFixed(1)} KB · sha256:{f.sha256.slice(0, 8)}
+                      </div>
+                    </div>
+                  </a>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. Beginner Parameter Recommendation Card */}
+            <div className="panel">
+              <div className="panel-header">
+                <h4 className="panel-title">新手零门槛嘉立创下单参数推荐卡</h4>
+                <span className="badge badge-brand mono">
+                  基础库 {smtPayload.guide.costSummary.basicRatePct}% · 省 ¥{smtPayload.guide.costSummary.estimatedSavedFeederFeeCny}
+                </span>
+              </div>
+              <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {smtPayload.guide.recommendedPcbParams.map((p) => (
+                    <div
+                      key={p.label}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        background: "#f8fafc",
+                        border: "1px solid var(--border-light)",
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{p.label}</div>
+                      <div style={{ fontWeight: 600, fontSize: 12.5, margin: "2px 0" }}>{p.value}</div>
+                      <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{p.tip}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>下单前 3 步核对清单：</div>
+                  <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 3 }}>
+                    {smtPayload.guide.checklistSteps.map((s, idx) => (
+                      <li key={idx}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. BOM & CPL Live Preview Tables */}
+            {smtPayload.bomPreviewRows.length > 1 && (
+              <div className="panel">
+                <div className="panel-header">
+                  <h4 className="panel-title">
+                    JLCPCB_BOM.csv 实测预览（前 {Math.min(8, smtPayload.bomPreviewRows.length - 1)} 行）
+                  </h4>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        {smtPayload.bomPreviewRows[0].slice(0, 6).map((h, idx) => (
+                          <th key={idx}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {smtPayload.bomPreviewRows.slice(1, 9).map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {row.slice(0, 6).map((cell, cIdx) => (
+                            <td key={cIdx} className="mono" style={{ fontSize: 11.5 }}>
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {smtPayload.cplPreviewRows.length > 1 && (
+              <div className="panel">
+                <div className="panel-header">
+                  <h4 className="panel-title">
+                    JLCPCB_CPL.csv 贴片坐标预览（前 {Math.min(8, smtPayload.cplPreviewRows.length - 1)} 行）
+                  </h4>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        {smtPayload.cplPreviewRows[0].slice(0, 6).map((h, idx) => (
+                          <th key={idx}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {smtPayload.cplPreviewRows.slice(1, 9).map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {row.slice(0, 6).map((cell, cIdx) => (
+                            <td key={cIdx} className="mono" style={{ fontSize: 11.5 }}>
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {tab === "report" && mdArtifact && (

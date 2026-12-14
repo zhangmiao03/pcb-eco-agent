@@ -314,13 +314,56 @@ export interface HardwareAuditReceipt {
   }>;
 }
 
+export interface SmtPackArtifactPayload {
+  packId: string;
+  projectName: string;
+  sourcePath: string;
+  outputDir: string;
+  exportedAt: string;
+  orderUrls: {
+    pcbOrderUrl?: string | null;
+    smtOrderUrl?: string | null;
+    lcscBomUrl?: string | null;
+  };
+  guide: {
+    recommendedPcbParams: Array<{ label: string; value: string; tip: string }>;
+    recommendedSmtParams: Array<{ label: string; value: string; tip: string }>;
+    costSummary: {
+      totalBomParts: number;
+      basicPartCount: number;
+      extendedPartCount: number;
+      basicRatePct: number;
+      estimatedExtendedFeederFeeCny: number;
+      estimatedSavedFeederFeeCny: number;
+    };
+    checklistSteps: string[];
+  };
+  bomPreviewRows: string[][];
+  cplPreviewRows: string[][];
+  files: Array<{
+    filename: string;
+    role: "bom" | "cpl" | "gerber" | "guide";
+    byteLength: number;
+    sha256: string;
+    mimeType: string;
+    downloadUrl: string;
+  }>;
+}
+
 export interface HarnessArtifact {
   artifact_id: string;
   run_id: string;
   conversation_id: string;
   title: string;
   filename: string;
-  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit";
+  kind:
+    | "overview"
+    | "bom_diff"
+    | "l2_circuit"
+    | "multi_variant"
+    | "markdown_report"
+    | "visual_audit"
+    | "smt_pack";
   media_type: string;
   sha256: string;
   createdAt: string;
@@ -367,6 +410,8 @@ export interface HarnessRun {
     status: "running" | "completed" | "failed";
   }>;
   thoughts: string[];
+  streamingReasoningText?: string;
+  streamingAnswerText?: string;
   tools: ToolTrace[];
   approval?: HarnessApprovalRequest;
   auditReceipt?: HardwareAuditReceipt;

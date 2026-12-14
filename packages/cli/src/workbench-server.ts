@@ -807,6 +807,43 @@ export async function startWorkbenchServer(options: {
         return;
       }
 
+      if (method === "POST" && pathname === "/api/v1/eda/export-smt") {
+        const body = await readJsonBody(req);
+        const exported = await harness.exportProjectSmtPack({
+          conversationId: typeof body.conversationId === "string" ? body.conversationId : undefined,
+          runId: typeof body.runId === "string" ? body.runId : undefined,
+          projectPath: typeof body.projectPath === "string" ? body.projectPath : undefined,
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          includeOrderUrls: body.includeOrderUrls !== false,
+        });
+        sendJson(res, 201, {
+          pack: exported.artifact?.payload ?? exported.pack,
+          artifact: exported.artifact,
+          conversationId: exported.conversationId,
+        });
+        return;
+      }
+
+      const smtFileMatch = pathname.match(/^\/api\/v1\/smt-packs\/([^/]+)\/files\/([^/]+)$/);
+      if (method === "GET" && smtFileMatch) {
+        const packId = decodeURIComponent(smtFileMatch[1]);
+        const filename = decodeURIComponent(smtFileMatch[2]);
+        const fileMeta = harness.resolveSmtPackFile(packId, filename);
+        if (!fileMeta) {
+          sendJson(res, 404, { error: "SMT pack file not found" });
+          return;
+        }
+        const buf = readFileSync(fileMeta.absolutePath);
+        res.writeHead(200, {
+          "Content-Type": fileMeta.mimeType,
+          "Content-Length": String(buf.length),
+          "Content-Disposition": `attachment; filename="${fileMeta.filename}"`,
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end(buf);
+        return;
+      }
+
       if (method === "GET" && url.startsWith("/api/overview")) {
         const overview = await buildOverviewPayload();
         sendJson(res, 200, overview);

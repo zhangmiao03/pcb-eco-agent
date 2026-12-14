@@ -59,7 +59,7 @@ pcb-eco-agent/
 
 ## 四、项目当前状态（如实标注）
 
-> 当前处于 **Phase 3+ 工程与 Harness 完整闭环阶段（M1–M4 + Live GUI 直连与画布高亮 + DeepSeek-V4.1-Flash 多模态视觉审计 + 5 / 5 验收案例全部实测闭环，39 / 39 自动化测试通过）**，以下状态随每次真实 Commit 同步更新：
+> 当前处于 **Phase 3+ 工程与 Harness 完整闭环阶段（M1–M4 + Live GUI 直连 + 嘉立创 SMT 一键投产包 + SSE 逐 Token 流式与实时纠偏 + 5 / 5 验收案例全绿，42 / 42 自动化测试通过）**，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
 - [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测
@@ -69,8 +69,9 @@ pcb-eco-agent/
 - [x] **Case 03（正常）真机验收通过**：`pcb-eco derive` 从同一母版（13 颗器件）自动派生「国产现货降本版（换 `SY8113BADC`、`92.3%` 基础库、飞线 0）」与「宽温/耐压加固版（自动拒降级 `+85℃` 芯片、升级 5 颗欠耐压/扩展件为 25V/50V 基础库、`92.3%` 基础库）」，双变体三端 `13/13/13` 100% 一致、锁定区 `0 mil` 漂移、`format validate` 0 错误
 - [x] **Case 04（异常）真机验收通过**：24V 工况尝试替换 18V 耐压 `SY8113BADC` 时门禁前拦截，源 `.eprj3` SHA-256 100% 零改动
 - [x] **Case 05（异常）真机验收通过**：模拟锁定器件进入 `U1` 封装禁区（`36.1 mil < 140 mil`）后自动触发 `rollbackCommandGroup` 回滚并输出坐标级改板建议，源工程零改动
-- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **8 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
-- [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计**：Web 工作台一键「直连当前 EDA 窗口」只读挂载用户正在编辑的 `嘉立创EDA(专业版)` 窗口，读取实时 BOM/PCB/飞线/DRC，支持 `generateIndicatorMarkers` 画布高亮圈出风险位号与 `getCurrentRenderedAreaImage` 实时截图送入 **`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）** 完成多模态视觉 `HardwareAudit/v1`
+- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **9 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
+- [x] **嘉立创 SMT 一键投产下单包**：通过 `pcb_ManufactureData` 静默接口一键导出原生 UTF-16LE（`FF FE` BOM）制表符分隔 `JLCPCB_BOM.csv`、`JLCPCB_CPL.csv`（mm）、`JLCPCB_Gerber.zip`、新手零门槛 FR-4 下单参数卡与直达嘉立创 PCB/SMT/商城配单 URL（支持 `pcb-eco export-smt` / MCP / Web 工作台一键触发）
+- [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计 + SSE 流式纠偏**：Web 工作台一键「直连当前 EDA 窗口」只读挂载 `嘉立创EDA(专业版)`，支持 `generateIndicatorMarkers` 画布高亮、**`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）**多模态视觉 `HardwareAudit/v1` 与 Token 级 SSE 流式输出（`thought.delta` / `message.delta`）及运行中实时纠偏（Steer）
 - [x] **全球 10 家模型厂商动态拉取与 Harness v2**：支持 10 厂商三大协议（OpenAI 兼容 8 家 / Anthropic / Gemini）、`/api/v1/vendors/:id/models` 实时发现新模型（已默认点亮 `DeepSeek-V4.1-Flash` 与 `DeepSeek-V4-Pro`）、Pi 树形分支会话、OpenCode 死循环/权限护栏与 KV 前缀缓存优化（实测 DeepSeek 缓存命中 71%）
 - [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 与 DeepSeek 真机 5/5 实测均已归档至 `benchmarks/results/SUMMARY.md`
 - [ ] 使用各厂商真实 API Key 跑满全球 10 家模型厂商同版本实测记录 + 开源广场真实老工程公测 + 录屏演示视频（Phase 4）
@@ -89,6 +90,8 @@ pnpm pcb-eco derive --project benchmarks/cases/case-03-multi-variant-derive/proj
 # 4) Case 04 异常：24V 耐压越限零改动拦截 & Case 05 异常：PCB 空间干涉自动回滚
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --override-vin 24
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --simulate-collision
+# 4b) 一键导出嘉立创 SMT 投产下单包（BOM + CPL + Gerber + 下单直达 URL）
+pnpm pcb-eco export-smt --project benchmarks/cases/case-01-smt-basic-costdown/output-costdown --out-dir /tmp/smt-pack
 # 5) 一键启动 Web 双视角工作台（极简复刻视角 + 专业 ECO 审计视角）
 pnpm workbench   # 浏览器访问 http://127.0.0.1:3180
 # 6) 启动标准 Stdio MCP Server（供 Claude Code / Antigravity / 嘉立创官方 Agent 集成）

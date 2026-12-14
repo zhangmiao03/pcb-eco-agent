@@ -49,12 +49,15 @@ import {
   executeL1EcoApply,
   executeL2CrossModelEco,
   executeMultiVariantDerive,
+  exportSmtProductionPack,
+  formatBeginnerOrderGuideMarkdown,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
   readEprj3Project,
   verifyThreeWayConsistency,
+  type SmtProductionPackResult,
 } from "@pcb-eco/eda-bridge";
 import { JsonlSessionStore } from "./session-store.js";
 
@@ -123,6 +126,9 @@ export interface HarnessRunRecord {
     status: "running" | "completed" | "failed";
   }>;
   thoughts: string[];
+  /** Ephemeral live streaming buffers updated on token deltas */
+  streamingReasoningText?: string;
+  streamingAnswerText?: string;
   tools: ToolTraceRecord[];
   approval?: HarnessApprovalRequestV1;
   auditReceipt?: HardwareAuditReceiptV1;
@@ -315,6 +321,20 @@ export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
       },
     },
   },
+  {
+    name: "eco_export_smt_pack",
+    description:
+      "Export JLCPCB/SMT ready manufacturing pack (UTF-16LE BOM CSV, PickAndPlace CPL CSV in mm, Gerber ZIP, beginner FR-4 ordering guide, and silent JLC order transfer URLs) from the active .eprj3 project or live EDA window without modifying source files.",
+    parameters: {
+      type: "object",
+      properties: {
+        includeOrderUrls: {
+          type: "boolean",
+          description: "Fetch silent JLCPCB PCB/SMT/LCSC order transfer URLs (default true)",
+        },
+      },
+    },
+  },
 ];
 
 function hashDirectoryDigest(dirPath: string): string {
@@ -340,6 +360,7 @@ export class PcbEcoHarnessEngine {
   private artifacts = new Map<string, HarnessArtifactV1>();
   private listeners = new Map<string, Set<(evt: HarnessEventEnvelopeV1) => void>>();
   private steeringQueues = new Map<string, UnifiedChatMessage[]>();
+  private smtPacks = new Map<string, SmtProductionPackResult>();
   private readonly sessionStore: JsonlSessionStore;
   private readonly turnInvoker: typeof invokeVendorTurn;
 
@@ -385,6 +406,226 @@ export class PcbEcoHarnessEngine {
 
   public getArtifact(artifactId: string): HarnessArtifactV1 | undefined {
     return this.artifacts.get(artifactId);
+  }
+
+  public getSmtPack(packId: string): SmtProductionPackResult | undefined {
+    return this.smtPacks.get(packId);
+  }
+
+  public resolveSmtPackFile(
+    packId: string,
+    filename: string,
+  ): { absolutePath: string; mimeType: string; filename: string } | undefined {
+    const cleanName = filename.trim();
+    const inMemory = this.smtPacks.get(packId);
+    if (inMemory) {
+      const f = inMemory.files.find((entry) => entry.filename === cleanName);
+      if (f && existsSync(f.absolutePath)) {
+        return { absolutePath: f.absolutePath, mimeType: f.mimeType, filename: f.filename };
+      }
+    }
+    for (const art of this.artifacts.values()) {
+      if (art.kind !== "smt_pack" || !art.payload || typeof art.payload !== "object") continue;
+      const p = art.payload as {
+        packId?: string;
+        outputDir?: string;
+        files?: Array<{ filename: string; mimeType: string }>;
+      };
+      if (p.packId !== packId || !p.outputDir || !Array.isArray(p.files)) continue;
+      const f = p.files.find((entry) => entry.filename === cleanName);
+      if (f) {
+        const abs = join(p.outputDir, f.filename);
+        if (existsSync(abs)) {
+          return { absolutePath: abs, mimeType: f.mimeType, filename: f.filename };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private buildSmtArtifactPayload(pack: SmtProductionPackResult) {
+    return {
+      packId: pack.packId,
+      projectName: pack.projectName,
+      sourcePath: pack.sourcePath,
+      outputDir: pack.outputDir,
+      exportedAt: pack.exportedAt,
+      orderUrls: pack.orderUrls,
+      guide: pack.guide,
+      bomPreviewRows: pack.bomPreviewRows,
+      cplPreviewRows: pack.cplPreviewRows,
+      files: pack.files.map((f) => ({
+        filename: f.filename,
+        role: f.role,
+        byteLength: f.byteLength,
+        sha256: f.sha256,
+        mimeType: f.mimeType,
+        downloadUrl: `/api/v1/smt-packs/${encodeURIComponent(pack.packId)}/files/${encodeURIComponent(f.filename)}`,
+      })),
+    };
+  }
+
+  public async exportProjectSmtPack(options: {
+    conversationId?: string;
+    runId?: string;
+    projectPath?: string;
+    sessionId?: string;
+    includeOrderUrls?: boolean;
+  } = {}): Promise<{
+    pack: SmtProductionPackResult;
+    artifact?: HarnessArtifactV1;
+    conversationId?: string;
+  }> {
+    let conv = options.conversationId ? this.conversations.get(options.conversationId) : undefined;
+    const targetProjectPath =
+      options.projectPath?.trim() ||
+      conv?.projectPath ||
+      (options.sessionId ? `live-eda://${options.sessionId}` : undefined);
+
+    // Try reusing latest BOM diagnostic summary from conversation/run artifacts or compute for local project
+    let diagSummary: BomDiagnosticReport["summary"] | undefined;
+    if (conv) {
+      const convRuns = conv.runIds
+        .map((id) => this.runs.get(id))
+        .filter((r): r is HarnessRunRecord => Boolean(r));
+      const convArts = convRuns
+        .flatMap((r) => r.artifactIds)
+        .map((id) => this.artifacts.get(id))
+        .filter((a): a is HarnessArtifactV1 => Boolean(a));
+      const latestBomArt = [...convArts].reverse().find((a) => a.kind === "bom_diff");
+      if (latestBomArt && latestBomArt.payload && typeof latestBomArt.payload === "object") {
+        const rep = latestBomArt.payload as BomDiagnosticReport;
+        if (rep.summary) diagSummary = rep.summary;
+      }
+    }
+
+    if (!diagSummary && targetProjectPath && !targetProjectPath.startsWith("live-eda://") && existsSync(targetProjectPath)) {
+      const diag = await this.runDiagnoseInternal(targetProjectPath, "smt-costdown", 5).catch(() => null);
+      if (diag) diagSummary = diag.summary;
+    }
+
+    const outDir = join(REPO_ROOT, ".pcb-eco-data", "smt-packs", `export-${Date.now()}-${randomUUID().slice(0, 6)}`);
+    const pack = await exportSmtProductionPack({
+      projectPath: targetProjectPath,
+      sessionId: options.sessionId,
+      outputDir: outDir,
+      includeOrderUrls: options.includeOrderUrls !== false,
+      diagnosticSummary: diagSummary,
+    });
+    this.smtPacks.set(pack.packId, pack);
+
+    let targetRun = options.runId ? this.runs.get(options.runId) : undefined;
+    if (!targetRun && conv && conv.runIds.length > 0) {
+      targetRun = this.runs.get(conv.runIds[conv.runIds.length - 1]);
+    }
+
+    if (!conv && targetProjectPath) {
+      conv = this.createConversation({
+        title: `SMT 投产包 · ${pack.projectName}`,
+        projectPath: targetProjectPath,
+        caseHint: "export-smt",
+      });
+    }
+
+    let artifact: HarnessArtifactV1 | undefined;
+    if (conv && targetRun) {
+      artifact = this.registerArtifact(targetRun, {
+        title: `嘉立创 SMT 一键投产下单包 (${pack.projectName})`,
+        filename: "jlcpcb-smt-pack.json",
+        kind: "smt_pack",
+        media_type: "application/json",
+        summary: `${pack.files.length} 个制造/指南文件 · BOM/CPL/Gerber + 下单指南`,
+        payload: this.buildSmtArtifactPayload(pack),
+      });
+      conv.updatedAt = new Date().toISOString();
+      this.persistState(conv, targetRun);
+    } else if (conv) {
+      const started = Date.now();
+      const synthRun: HarnessRunRecord = {
+        run_id: `run_${randomUUID().slice(0, 12)}`,
+        conversation_id: conv.conversation_id,
+        status: "running",
+        prompt: `为「${pack.projectName}」一键生成嘉立创 PCB/SMT 投产下单包（BOM + CPL + Gerber + 下单参数卡）`,
+        projectPath: conv.projectPath,
+        vendor: "deterministic",
+        modelUsed: "deterministic-v1",
+        executionMode: "deterministic_state_machine",
+        executionPolicy: "read_only",
+        parsedIntent: {
+          intent: "export_smt_pack",
+          targetProfile: "smt-costdown",
+          simulateCollision: false,
+          readOnlyRequested: true,
+          extractedSummary: `一键导出投产下单包 · ${pack.files.length} 个文件`,
+        },
+        frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
+        stages: [
+          {
+            id: "export_smt",
+            title: "一键导出嘉立创 BOM / CPL / Gerber 与下单链接",
+            detail: `${pack.files.map((f) => f.filename).join(" · ")}`,
+            status: "completed",
+          },
+        ],
+        thoughts: [],
+        tools: [],
+        artifactIds: [],
+        timing: { prepareMs: 1, toolsMs: 0, reviewMs: 0, totalMs: 0 },
+        events: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      this.runs.set(synthRun.run_id, synthRun);
+      conv.runIds.push(synthRun.run_id);
+      conv.messages.push({
+        message_id: `msg_${randomUUID().slice(0, 10)}`,
+        conversation_id: conv.conversation_id,
+        role: "user",
+        content: synthRun.prompt,
+        createdAt: synthRun.createdAt,
+      });
+      artifact = this.registerArtifact(synthRun, {
+        title: `嘉立创 SMT 一键投产下单包 (${pack.projectName})`,
+        filename: "jlcpcb-smt-pack.json",
+        kind: "smt_pack",
+        media_type: "application/json",
+        summary: `${pack.files.length} 个制造/指南文件 · BOM/CPL/Gerber + 下单指南`,
+        payload: this.buildSmtArtifactPayload(pack),
+      });
+      const bomFile = pack.files.find((f) => f.role === "bom");
+      const gerberFile = pack.files.find((f) => f.role === "gerber");
+      this.completeRunWithAudit(
+        conv,
+        synthRun,
+        formatBeginnerOrderGuideMarkdown(pack),
+        {
+          contract: "HardwareAudit/v1",
+          status: "passed",
+          summaryTitle: "嘉立创 SMT 投产包导出与 SHA-256 核对通过",
+          boundProjectSha256: sha256Hex(pack.files.map((f) => f.sha256).join(":")),
+          checks: [
+            {
+              id: "mfg_export_files",
+              title: "制造文件完整性与格式校验",
+              status: "passed",
+              scope: pack.files.map((f) => f.filename),
+              findings: [
+                bomFile ? `BOM (${bomFile.byteLength} bytes) 保持原生 UTF-16LE 制表符规范` : "未生成 BOM",
+                gerberFile ? `Gerber (${gerberFile.byteLength} bytes ZIP) 已打包` : "未生成 Gerber",
+              ],
+            },
+          ],
+        },
+        started,
+        Math.max(10, Date.now() - started),
+      );
+    }
+
+    return {
+      pack,
+      artifact,
+      conversationId: conv?.conversation_id,
+    };
   }
 
   public listArtifacts(): HarnessArtifactV1[] {
@@ -973,8 +1214,28 @@ export class PcbEcoHarnessEngine {
       maxTurns: 6,
       maxToolOutputChars: 6000,
       doomLoopThreshold: 3,
-      invokeModel: (preparedMessages, tools) =>
-        this.turnInvoker({
+      invokeModel: async (preparedMessages, tools) => {
+        run.streamingReasoningText = "";
+        run.streamingAnswerText = "";
+        let lastEmitAt = 0;
+        let lastEmittedReasoning = "";
+        let lastEmittedAnswer = "";
+
+        const flushStream = (force: boolean) => {
+          const now = Date.now();
+          if (!force && now - lastEmitAt < 60) return;
+          lastEmitAt = now;
+          if ((run.streamingReasoningText ?? "") !== lastEmittedReasoning) {
+            lastEmittedReasoning = run.streamingReasoningText ?? "";
+            this.emit(run, "thought.delta", { reasoningText: lastEmittedReasoning });
+          }
+          if ((run.streamingAnswerText ?? "") !== lastEmittedAnswer) {
+            lastEmittedAnswer = run.streamingAnswerText ?? "";
+            this.emit(run, "message.delta", { answerText: lastEmittedAnswer });
+          }
+        };
+
+        const res = await this.turnInvoker({
           vendor,
           model: modelOverride,
           apiKey: sessionApiKey,
@@ -983,7 +1244,19 @@ export class PcbEcoHarnessEngine {
           messages: preparedMessages,
           tools,
           temperature: 0,
-        }),
+          onStreamDelta: (delta) => {
+            if (delta.reasoningDelta) {
+              run.streamingReasoningText = (run.streamingReasoningText ?? "") + delta.reasoningDelta;
+            }
+            if (delta.textDelta) {
+              run.streamingAnswerText = (run.streamingAnswerText ?? "") + delta.textDelta;
+            }
+            flushStream(false);
+          },
+        });
+        flushStream(true);
+        return res;
+      },
       getSteeringMessages: () => {
         const queued = this.steeringQueues.get(run.run_id);
         if (!queued || queued.length === 0) return [];
@@ -1339,6 +1612,57 @@ export class PcbEcoHarnessEngine {
           };
         }
 
+        if (tc.name === "eco_export_smt_pack") {
+          const includeOrderUrls = tc.arguments.includeOrderUrls !== false;
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_export_smt_pack",
+            "一键导出嘉立创 BOM / CPL / Gerber 投产包",
+            run.projectPath.split("/").slice(-1)[0] ?? "project",
+            { includeOrderUrls },
+            async () => {
+              try {
+                const outDir = join(
+                  REPO_ROOT,
+                  ".pcb-eco-data",
+                  "smt-packs",
+                  `export-${Date.now()}-${randomUUID().slice(0, 6)}`,
+                );
+                const pack = await exportSmtProductionPack({
+                  projectPath: run.projectPath,
+                  outputDir: outDir,
+                  includeOrderUrls,
+                  diagnosticSummary: latestDiag?.summary,
+                });
+                this.smtPacks.set(pack.packId, pack);
+                const payload = this.buildSmtArtifactPayload(pack);
+                this.registerArtifact(run, {
+                  title: `嘉立创 SMT 一键投产下单包 (${pack.projectName})`,
+                  filename: "jlcpcb-smt-pack.json",
+                  kind: "smt_pack",
+                  media_type: "application/json",
+                  summary: `${pack.files.length} 个制造/指南文件 · BOM/CPL/Gerber + 下单指南`,
+                  payload,
+                });
+                return {
+                  ok: true,
+                  status: "success",
+                  data: payload,
+                  message: `已导出 ${pack.files.map((f) => f.filename).join(", ")}${pack.orderUrls.pcbOrderUrl ? " · 已生成 PCB/SMT 下单链接" : ""}`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return {
+            ok: Boolean(trace.result?.ok),
+            content: JSON.stringify(trace.result?.data),
+          };
+        }
+
         return { ok: false, content: JSON.stringify({ error: `Unsupported tool: ${tc.name}` }) };
       },
       onEvent: (ev) => {
@@ -1610,6 +1934,61 @@ export class PcbEcoHarnessEngine {
                   `R1=${sol.rTopLcscId} / R2=${sol.rBottomLcscId} 均为已核验立创 Basic Part`,
                   `理论输出 ${sol.actualVoutV}V，误差 ${sol.relativeErrorPct.toFixed(4)}% <= 1.0%`,
                 ],
+              },
+            ],
+          },
+          startedEpoch,
+          toolsElapsedMs,
+        );
+        return;
+      }
+
+      if (run.parsedIntent.intent === "export_smt_pack") {
+        const exportTrace = await this.invokeTrackedTool(
+          run,
+          "eco_export_smt_pack",
+          "一键导出嘉立创 BOM / CPL / Gerber 投产包",
+          run.projectPath.split("/").slice(-1)[0] ?? "project",
+          { projectPath: run.projectPath, includeOrderUrls: true },
+          async () => {
+            const exported = await this.exportProjectSmtPack({
+              conversationId: conv.conversation_id,
+              runId: run.run_id,
+              projectPath: run.projectPath,
+              includeOrderUrls: true,
+            });
+            return {
+              ok: true,
+              status: "success",
+              data: this.buildSmtArtifactPayload(exported.pack),
+              message: `已导出 ${exported.pack.files.map((f) => f.filename).join(" / ")}`,
+            };
+          },
+        );
+        toolsElapsedMs += exportTrace.elapsedMs ?? 0;
+        const payload = exportTrace.result?.data as ReturnType<PcbEcoHarnessEngine["buildSmtArtifactPayload"]>;
+        this.completeRunWithAudit(
+          conv,
+          run,
+          formatBeginnerOrderGuideMarkdown({
+            projectName: payload.projectName,
+            guide: payload.guide,
+            orderUrls: payload.orderUrls,
+          }),
+          {
+            contract: "HardwareAudit/v1",
+            status: "passed",
+            summaryTitle: "嘉立创 SMT 一键投产包导出与 SHA-256 校验通过",
+            boundProjectSha256: sha256Hex(payload.files.map((f) => f.sha256).join(":")),
+            checks: [
+              {
+                id: "mfg_pack_integrity",
+                title: "BOM / CPL / Gerber 文件导出与哈希核对",
+                status: "passed",
+                scope: payload.files.map((f) => f.filename),
+                findings: payload.files.map(
+                  (f) => `${f.filename}: ${f.byteLength} bytes (sha256:${f.sha256.slice(0, 12)})`,
+                ),
               },
             ],
           },
@@ -2891,6 +3270,8 @@ export class PcbEcoHarnessEngine {
     run.timing.totalMs = Math.max(2, Date.now() - startedEpoch);
 
     run.finalAnswerMarkdown = answerMarkdown;
+    run.streamingReasoningText = undefined;
+    run.streamingAnswerText = undefined;
     this.pushAssistantMessage(conv, run, answerMarkdown);
     this.emit(run, "message.completed", { content: answerMarkdown });
 

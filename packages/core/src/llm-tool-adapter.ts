@@ -72,6 +72,11 @@ export interface UnifiedTurnResponse {
   usage?: UnifiedTurnUsage;
 }
 
+export interface StreamDeltaPayload {
+  textDelta?: string;
+  reasoningDelta?: string;
+}
+
 export interface InvokeVendorTurnParams {
   vendor: GlobalModelVendorId;
   model?: string;
@@ -83,6 +88,8 @@ export interface InvokeVendorTurnParams {
   maxTokens?: number;
   /** Reasoning effort for models supporting low/high/max (e.g. DeepSeek-V4.1-Flash, DeepSeek-V4-Pro, OpenAI o-series) */
   effort?: ReasoningEffortLevel;
+  /** Optional token-level streaming callback for reasoning & assistant text */
+  onStreamDelta?: (delta: StreamDeltaPayload) => void;
   timeoutMs?: number;
   /** Max bounded retries on transient HTTP 429/5xx/network errors (default: 2) */
   maxRetries?: number;
@@ -688,7 +695,18 @@ export async function invokeVendorTurn(
     if (!resp.ok) {
       throw new Error(`Anthropic HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
     }
-    return parseAnthropicResponse(params.vendor, model, (await resp.json()) as Record<string, unknown>);
+    const parsed = parseAnthropicResponse(
+      params.vendor,
+      model,
+      (await resp.json()) as Record<string, unknown>,
+    );
+    if (params.onStreamDelta && (parsed.assistantText || parsed.reasoningText)) {
+      params.onStreamDelta({
+        textDelta: parsed.assistantText || undefined,
+        reasoningDelta: parsed.reasoningText || undefined,
+      });
+    }
+    return parsed;
   }
 
   if (cfg.protocol === "google-gemini") {
@@ -711,10 +729,18 @@ export async function invokeVendorTurn(
     if (!resp.ok) {
       throw new Error(`Google Gemini HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
     }
-    return parseGeminiResponse(params.vendor, model, (await resp.json()) as Record<string, unknown>);
+    const parsed = parseGeminiResponse(
+      params.vendor,
+      model,
+      (await resp.json()) as Record<string, unknown>,
+    );
+    if (params.onStreamDelta && parsed.assistantText) {
+      params.onStreamDelta({ textDelta: parsed.assistantText });
+    }
+    return parsed;
   }
 
-  const payload = buildOpenAiCompatiblePayload({
+  const basePayload = buildOpenAiCompatiblePayload({
     vendor: params.vendor,
     model,
     messages: params.messages,
@@ -723,27 +749,224 @@ export async function invokeVendorTurn(
     maxTokens: params.maxTokens,
     effort: params.effort,
   });
-  const resp = await fetchWithBoundedRetry(
-    `${baseUrl}/chat/completions`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${apiKey.trim()}`,
+
+  const wantsStream = Boolean(params.onStreamDelta);
+  const supportsStreamUsage =
+    params.vendor === "deepseek" || params.vendor === "openai" || params.vendor === "qwen";
+
+  const sendOpenAiRequest = (includeStreamUsage: boolean) => {
+    const payload: Record<string, unknown> = { ...basePayload };
+    if (wantsStream) {
+      payload.stream = true;
+      if (includeStreamUsage) {
+        payload.stream_options = { include_usage: true };
+      }
+    }
+    return fetchWithBoundedRetry(
+      `${baseUrl}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${apiKey.trim()}`,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    },
-    timeoutMs,
-    maxRetries,
-  );
+      timeoutMs,
+      maxRetries,
+    );
+  };
+
+  let resp = await sendOpenAiRequest(wantsStream && supportsStreamUsage);
+  if (wantsStream && supportsStreamUsage && resp.status === 400) {
+    const errBody = await resp.text().catch(() => "");
+    if (/stream_options/i.test(errBody)) {
+      resp = await sendOpenAiRequest(false);
+    } else {
+      throw new Error(`${cfg.displayName} HTTP 400: ${errBody.slice(0, 300)}`);
+    }
+  }
+
   if (!resp.ok) {
     throw new Error(`${cfg.displayName} HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
   }
-  return parseOpenAiCompatibleResponse(
+
+  const contentType = resp.headers.get("content-type") ?? "";
+  if (wantsStream && contentType.includes("text/event-stream") && resp.body) {
+    return parseOpenAiSseStream(resp.body, params.vendor, model, params.onStreamDelta);
+  }
+
+  const parsed = parseOpenAiCompatibleResponse(
     params.vendor,
     model,
     (await resp.json()) as Record<string, unknown>,
   );
+  if (params.onStreamDelta && (parsed.assistantText || parsed.reasoningText)) {
+    params.onStreamDelta({
+      textDelta: parsed.assistantText || undefined,
+      reasoningDelta: parsed.reasoningText || undefined,
+    });
+  }
+  return parsed;
+}
+
+/**
+ * Parse an OpenAI-compatible Server-Sent Events (`text/event-stream`) response stream,
+ * emitting incremental `reasoning_content` / `content` deltas while assembling tool calls and usage.
+ */
+export async function parseOpenAiSseStream(
+  stream: ReadableStream<Uint8Array>,
+  vendor: GlobalModelVendorId,
+  initialModelUsed: string,
+  onStreamDelta?: (delta: StreamDeltaPayload) => void,
+): Promise<UnifiedTurnResponse> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8");
+
+  let buffer = "";
+  let modelUsed = initialModelUsed;
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
+  const tcAccumulator = new Map<number, { id: string; name: string; rawArgs: string }>();
+  let rawFinish = "";
+  let usageRaw:
+    | (Record<string, unknown> & {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+        prompt_cache_hit_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      })
+    | undefined;
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("data:")) return;
+    const dataStr = line.slice(5).trim();
+    if (!dataStr || dataStr === "[DONE]") return;
+
+    let chunk: Record<string, unknown>;
+    try {
+      chunk = JSON.parse(dataStr) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (typeof chunk.model === "string" && chunk.model) {
+      modelUsed = chunk.model;
+    }
+    if (chunk.usage && typeof chunk.usage === "object") {
+      usageRaw = chunk.usage as typeof usageRaw;
+    }
+
+    const choices = (chunk.choices as Array<Record<string, unknown>> | undefined) ?? [];
+    const first = choices[0];
+    if (!first) return;
+    if (typeof first.finish_reason === "string" && first.finish_reason) {
+      rawFinish = first.finish_reason;
+    }
+
+    const delta = (first.delta as Record<string, unknown> | undefined) ?? {};
+    const textDelta = typeof delta.content === "string" ? delta.content : undefined;
+    const reasoningDelta =
+      typeof delta.reasoning_content === "string" ? delta.reasoning_content : undefined;
+
+    if (textDelta) textParts.push(textDelta);
+    if (reasoningDelta) reasoningParts.push(reasoningDelta);
+    if ((textDelta || reasoningDelta) && onStreamDelta) {
+      onStreamDelta({ textDelta, reasoningDelta });
+    }
+
+    const deltaToolCalls = (delta.tool_calls as Array<Record<string, unknown>> | undefined) ?? [];
+    for (const tc of deltaToolCalls) {
+      const idx = typeof tc.index === "number" ? tc.index : 0;
+      const existing = tcAccumulator.get(idx) ?? {
+        id: `tc_${idx + 1}`,
+        name: "",
+        rawArgs: "",
+      };
+      if (typeof tc.id === "string" && tc.id) {
+        existing.id = tc.id;
+      }
+      const fn = (tc.function as Record<string, unknown> | undefined) ?? {};
+      if (typeof fn.name === "string" && fn.name) {
+        existing.name += fn.name;
+      }
+      if (typeof fn.arguments === "string" && fn.arguments) {
+        existing.rawArgs += fn.arguments;
+      }
+      tcAccumulator.set(idx, existing);
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        processLine(line);
+        newlineIdx = buffer.indexOf("\n");
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const rem of buffer.split("\n")) {
+        processLine(rem);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const toolCalls: UnifiedToolCall[] = [...tcAccumulator.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, tc]) => {
+      const parsed = safeParseArgs(tc.rawArgs);
+      return {
+        id: tc.id,
+        name: tc.name,
+        arguments: parsed.args,
+        parseError: parsed.parseError,
+      };
+    });
+
+  const finishReason: UnifiedTurnResponse["finishReason"] =
+    toolCalls.length > 0 || rawFinish === "tool_calls"
+      ? "tool_calls"
+      : rawFinish === "stop"
+        ? "stop"
+        : rawFinish === "length"
+          ? "length"
+          : "unknown";
+
+  const cachedPromptTokens =
+    typeof usageRaw?.prompt_cache_hit_tokens === "number"
+      ? usageRaw.prompt_cache_hit_tokens
+      : typeof usageRaw?.prompt_tokens_details?.cached_tokens === "number"
+        ? usageRaw.prompt_tokens_details.cached_tokens
+        : undefined;
+
+  return {
+    vendor,
+    modelUsed,
+    protocol: "openai-compatible",
+    assistantText: textParts.join(""),
+    reasoningText: reasoningParts.length > 0 ? reasoningParts.join("") : undefined,
+    toolCalls,
+    finishReason,
+    usage: usageRaw
+      ? {
+          promptTokens: usageRaw.prompt_tokens,
+          completionTokens: usageRaw.completion_tokens,
+          totalTokens: usageRaw.total_tokens,
+          cachedPromptTokens,
+        }
+      : undefined,
+  };
 }
 
 // =============================================================================

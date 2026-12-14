@@ -70,6 +70,7 @@ export function App() {
   const [attachingLiveEda, setAttachingLiveEda] = useState(false);
   const [highlighting, setHighlighting] = useState(false);
   const [highlightMessage, setHighlightMessage] = useState<string | null>(null);
+  const [exportingSmt, setExportingSmt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [resolvingApproval, setResolvingApproval] = useState(false);
 
@@ -178,7 +179,32 @@ export function App() {
 
       es.onmessage = (ev) => {
         try {
-          const parsed = JSON.parse(ev.data) as { type: string };
+          const parsed = JSON.parse(ev.data) as {
+            type: string;
+            run_id?: string;
+            data?: Record<string, unknown>;
+          };
+          if (parsed.type === "thought.delta" || parsed.type === "message.delta") {
+            const targetId = parsed.run_id ?? runId;
+            const rText =
+              typeof parsed.data?.reasoningText === "string" ? parsed.data.reasoningText : undefined;
+            const aText =
+              typeof parsed.data?.answerText === "string" ? parsed.data.answerText : undefined;
+            if (rText !== undefined || aText !== undefined) {
+              setRuns((prev) =>
+                prev.map((r) =>
+                  r.run_id === targetId
+                    ? {
+                        ...r,
+                        ...(rText !== undefined ? { streamingReasoningText: rText } : {}),
+                        ...(aText !== undefined ? { streamingAnswerText: aText } : {}),
+                      }
+                    : r,
+                ),
+              );
+              return;
+            }
+          }
           const shouldOpenDoc =
             parsed.type === "artifact.created" || parsed.type === "run.completed";
           void fetchConversationDetail(convId, shouldOpenDoc);
@@ -409,6 +435,56 @@ export function App() {
       setHighlightMessage("已清除嘉立创实时画布上的全部指示标记。");
     } finally {
       setHighlighting(false);
+    }
+  }
+
+  async function handleSteerRun(
+    runId: string,
+    instruction: string,
+  ): Promise<{ queued: boolean; queueDepth: number } | null> {
+    const resp = await fetch(`/api/v1/runs/${encodeURIComponent(runId)}/steer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction }),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as { queued: boolean; queueDepth: number };
+  }
+
+  async function handleExportSmtPack() {
+    setExportingSmt(true);
+    setHighlightMessage(null);
+    try {
+      const resp = await fetch("/api/v1/eda/export-smt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: activeConvId ?? undefined,
+          projectPath: activeConv?.projectPath ?? projectPath,
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          includeOrderUrls: true,
+        }),
+      });
+      const data = (await resp.json()) as {
+        artifact?: HarnessArtifact;
+        conversationId?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        setHighlightMessage(`导出投产包失败：${data.error ?? resp.statusText}`);
+        return;
+      }
+      const targetConv = data.conversationId ?? activeConvId;
+      if (targetConv) {
+        setActiveConvId(targetConv);
+        await fetchConversationDetail(targetConv, true);
+      }
+      if (data.artifact) {
+        setSelectedArtifact(data.artifact);
+      }
+      setDocOpen(true);
+    } finally {
+      setExportingSmt(false);
     }
   }
 
@@ -735,6 +811,7 @@ export function App() {
                         }}
                         onResolveApproval={handleResolveApproval}
                         resolvingApproval={resolvingApproval}
+                        onSteerRun={handleSteerRun}
                       />
                     );
                   }
@@ -761,6 +838,7 @@ export function App() {
                       }}
                       onResolveApproval={handleResolveApproval}
                       resolvingApproval={resolvingApproval}
+                      onSteerRun={handleSteerRun}
                     />
                   ))}
 
@@ -842,6 +920,8 @@ export function App() {
           liveEdaConnected={Boolean(liveEdaStatus?.preferredUserSessionId)}
           highlightMessage={highlightMessage}
           highlighting={highlighting}
+          exportingSmt={exportingSmt}
+          onExportSmtPack={() => void handleExportSmtPack()}
           onHighlightDesignators={(items, canvas) => void handleHighlightLiveCanvas(items, canvas)}
           onClearHighlights={() => void handleClearLiveHighlights()}
         />

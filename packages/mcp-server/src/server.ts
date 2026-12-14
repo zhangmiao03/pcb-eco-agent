@@ -21,6 +21,7 @@ import {
   executeL1EcoApply,
   executeL2CrossModelEco,
   executeMultiVariantDerive,
+  exportSmtProductionPack,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
   highlightLiveGuiComponents,
@@ -550,6 +551,58 @@ export function createPcbEcoMcpServer(): McpServer {
               text: `Highlighted ${result.highlightedDesignators.length} components on live ${result.canvas} (${result.pageName}): ${result.highlightedDesignators.join(", ") || "none matched"}.`,
             },
             { type: "text", text: `\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`` },
+          ],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 9. One-Click JLCPCB / SMT Manufacturing Pack Exporter (BOM + CPL + Gerber + Beginner Order Guide + Order URLs)
+  server.registerTool(
+    "eco_export_smt_pack",
+    {
+      title: "Export JLCPCB/SMT Manufacturing Pack (BOM + CPL + Gerber + Order URLs)",
+      description:
+        "Export JLCPCB-ready UTF-16LE BOM CSV, PickAndPlace CPL CSV (mm), Gerber ZIP, beginner parameter guide (FR-4 1.6mm), and optional silent JLCPCB order transfer URLs from either a local .eprj3 directory or the currently open live JLCEDA Pro session without mutating the source project.",
+      inputSchema: {
+        projectPath: z.string().optional().describe("Optional path to .eprj3 directory/manifest (defaults to live open JLCEDA window if omitted)"),
+        sessionId: z.string().optional().describe("Optional explicit JLCEDA sessionId for live export"),
+        outDir: z.string().min(1).describe("Output directory where JLCPCB_BOM.csv, JLCPCB_CPL.csv, JLCPCB_Gerber.zip, and JLCPCB_ORDER_GUIDE.md will be written"),
+        includeOrderUrls: z.boolean().default(true).describe("Fetch silent JLCPCB PCB/SMT/LCSC order transfer URLs"),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+      },
+    },
+    async ({ projectPath, sessionId, outDir, includeOrderUrls }) => {
+      try {
+        const pack = await exportSmtProductionPack({
+          projectPath,
+          sessionId,
+          outputDir: resolve(outDir),
+          includeOrderUrls,
+        });
+        const fileLines = pack.files.map(
+          (f) => `- \`${f.filename}\` (${f.byteLength} bytes, sha256:${f.sha256.slice(0, 12)})`,
+        );
+        const summary = [
+          `# JLCPCB / SMT Production Pack: ${pack.projectName}`,
+          `- Output Directory: \`${pack.outputDir}\``,
+          `- Exported Files:`,
+          ...fileLines,
+          pack.orderUrls.pcbOrderUrl ? `- PCB Order URL: ${pack.orderUrls.pcbOrderUrl}` : null,
+          pack.orderUrls.smtOrderUrl ? `- SMT Order URL: ${pack.orderUrls.smtOrderUrl}` : null,
+          pack.orderUrls.lcscBomUrl ? `- LCSC BOM URL: ${pack.orderUrls.lcscBomUrl}` : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return {
+          content: [
+            { type: "text", text: summary },
+            { type: "text", text: `\n\`\`\`json\n${JSON.stringify(pack, null, 2)}\n\`\`\`` },
           ],
         };
       } catch (err) {

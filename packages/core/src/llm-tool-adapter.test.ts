@@ -8,6 +8,7 @@ import {
   parseGeminiResponse,
   parseOpenAiCompatibleModelList,
   parseOpenAiCompatibleResponse,
+  parseOpenAiSseStream,
   type UnifiedChatMessage,
   type UnifiedToolDefinition,
 } from "./llm-tool-adapter.js";
@@ -280,5 +281,38 @@ describe("10-Vendor Unified Tool-Calling Protocol Adapter", () => {
     expect(models[0].supportedEffortLevels).toEqual(["low", "high", "max"]);
     expect(models[1].id).toBe("deepseek-v4-pro");
     expect(models[1].supportsVision).toBe(false);
+  });
+
+  it("parses chunked OpenAI/DeepSeek SSE stream with reasoning, content, fragmented tool_calls, and KV cache usage", async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      'data: {"id":"1","model":"deepseek-flash","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Thinking "}}]}\n\n',
+      'data: {"id":"1","model":"deepseek-flash","choices":[{"index":0,"delta":{"reasoning_content":"step 1","content":"准备调用"}}]}\n',
+      'data: {"id":"1","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"分压求解器","tool_calls":[{"index":0,"id":"call_sse_1","type":"function","function":{"name":"eco_solve_","arguments":"{\\"targetVoutV\\":"}}]}}]}\n\n',
+      'data: {"id":"1","model":"deepseek-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"feedback_divider","arguments":"3.3,\\"vrefV\\":0.6}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":500,"completion_tokens":40,"total_tokens":540,"prompt_cache_hit_tokens":320}}\n\n',
+      "data: [DONE]\n\n",
+    ];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const c of chunks) controller.enqueue(encoder.encode(c));
+        controller.close();
+      },
+    });
+
+    const deltas: Array<{ textDelta?: string; reasoningDelta?: string }> = [];
+    const res = await parseOpenAiSseStream(stream, "deepseek", "deepseek-flash", (d) => deltas.push(d));
+
+    expect(deltas.length).toBeGreaterThanOrEqual(3);
+    expect(res.reasoningText).toBe("Thinking step 1");
+    expect(res.assistantText).toBe("准备调用分压求解器");
+    expect(res.finishReason).toBe("tool_calls");
+    expect(res.toolCalls).toHaveLength(1);
+    expect(res.toolCalls[0]).toEqual({
+      id: "call_sse_1",
+      name: "eco_solve_feedback_divider",
+      arguments: { targetVoutV: 3.3, vrefV: 0.6 },
+    });
+    expect(res.usage?.cachedPromptTokens).toBe(320);
+    expect(res.usage?.totalTokens).toBe(540);
   });
 });

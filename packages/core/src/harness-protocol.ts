@@ -20,7 +20,8 @@ export type HarnessIntentKind =
   | "apply_l1_costdown"
   | "l2_cross_model_buck"
   | "derive_multi_variant"
-  | "solve_divider";
+  | "solve_divider"
+  | "export_smt_pack";
 
 export interface HarnessToolDiff {
   path?: string;
@@ -58,6 +59,7 @@ export type HarnessEventType =
   | "approval.resolved"
   | "review.completed"
   | "artifact.created"
+  | "message.delta"
   | "message.completed"
   | "run.completed"
   | "run.failed";
@@ -142,7 +144,7 @@ export interface HarnessArtifactV1 {
   conversation_id: string;
   title: string;
   filename: string;
-  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit";
+  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit" | "smt_pack";
   media_type: string;
   sha256: string;
   createdAt: string;
@@ -177,6 +179,7 @@ export const FROZEN_HARNESS_MCP_TOOLS = [
   "eco_verify_three_way",
   "eco_inspect_live_eda",
   "eco_highlight_live_canvas",
+  "eco_export_smt_pack",
 ] as const;
 
 export function sha256Hex(content: string): string {
@@ -269,6 +272,8 @@ export function parseHardwarePromptIntent(
     (context.caseHint === "case-03" && !overrideVinV && !overrideVoutV && !overrideTempMaxC)
   ) {
     intent = "derive_multi_variant";
+  } else if (/导出下单|生产包|投产包|制造文件|gerber|坐标文件|pick\s*and\s*place|\bcpl\b|smt\s*下单|一键下单|配单链接/i.test(text)) {
+    intent = "export_smt_pack";
   } else if (/只算分压|单算分压|求解分压|分压计算器/i.test(text) && !context.hasL2Spec) {
     intent = "solve_divider";
   } else if (

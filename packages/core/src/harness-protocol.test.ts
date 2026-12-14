@@ -24,6 +24,9 @@ describe("MiiMiao-style Hardware Harness Protocol", () => {
     const pRo = parseHardwarePromptIntent("帮我只诊断一下 BOM 基础库占比，不要改图");
     expect(pRo.readOnlyRequested).toBe(true);
     expect(pRo.intent).toBe("diagnose_bom");
+
+    const pSmt = parseHardwarePromptIntent("帮我导出 JLCPCB 投产包、Gerber 和坐标文件，准备 SMT 下单");
+    expect(pSmt.intent).toBe("export_smt_pack");
   });
 
   it("enforces fail-closed provider readiness without silent vendor fallback", () => {
