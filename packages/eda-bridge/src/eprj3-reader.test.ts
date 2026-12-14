@@ -69,4 +69,21 @@ describe("eprj3-reader on real Case 01 fixture", () => {
     expect(lockAudit.driftedCount).toBe(0);
     expect(lockAudit.maxDriftMil).toBeLessThanOrEqual(1e-6);
   });
+
+  it("verifies persisted Case 02 output-sy8113 switched TPS54331->SY8113, recalculated R1/R2 to Basic Parts, with 0 locked-zone drift", () => {
+    const case02Dir = resolve(import.meta.dirname, "../../../benchmarks/cases/case-02-power-non-p2p-eco");
+    const before = readEprj3Project(resolve(case02Dir, "project"));
+    const after = readEprj3Project(resolve(case02Dir, "output-sy8113"));
+
+    expect(before.bomParts.find((p) => p.designator === "U1")?.lcscId).toBe("C9865");
+    expect(after.bomParts.find((p) => p.designator === "U1")?.lcscId).toBe("C78989");
+    expect(after.bomParts.find((p) => p.designator === "R1")?.lcscId).toBe("C25803");
+    expect(after.bomParts.find((p) => p.designator === "R2")?.lcscId).toBe("C31850");
+
+    const lockedSet = new Set(["U2", "LED1", "R4", "C1", "C2", "C3", "R3", "R5"]);
+    const lockAudit = auditLockedZoneDrift(before.pcbPlacements, after.pcbPlacements, lockedSet);
+    expect(lockAudit.lockedCount).toBe(8);
+    expect(lockAudit.driftedCount).toBe(0);
+    expect(lockAudit.maxDriftMil).toBeLessThanOrEqual(1e-6);
+  });
 });

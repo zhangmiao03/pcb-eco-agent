@@ -1,13 +1,21 @@
 #!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   diagnoseBom,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
   type EcoVariantTarget,
+  type GlobalModelVendorId,
+  type L2CrossModelInput,
 } from "@pcb-eco/core";
-import { enrichBomParts, executeL1EcoApply, readEprj3Project } from "@pcb-eco/eda-bridge";
+import {
+  enrichBomParts,
+  executeL1EcoApply,
+  executeL2CrossModelEco,
+  formatL2EcoMarkdown,
+  readEprj3Project,
+} from "@pcb-eco/eda-bridge";
 
 export const CLI_NAME = "pcb-eco";
 
@@ -17,10 +25,16 @@ function printHelp(): void {
 Usage:
   pcb-eco diagnose --project <eprj3-dir-or-file> [options]
   pcb-eco apply    --project <eprj3-dir-or-file> --out-project <dir> [options]
+  pcb-eco eco-l2   --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
 
 Options:
   --project <path>        Target .eprj3 folder or manifest file (required)
-  --out-project <dir>     Output directory for refactored .eprj3 project (for apply)
+  --out-project <dir>     Output directory for refactored .eprj3 project (for apply/eco-l2)
+  --spec <file>           L2 cross-model ECO spec JSON (for eco-l2)
+  --vendor <vendor>       LLM vendor: openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral
+  --model <name>          Override model name for selected vendor
+  --override-vin <volts>  Override circuit max Vin (for Case 04 electrical margin rejection test)
+  --simulate-collision    Simulate locked-component courtyard collision (for Case 05 rollback test)
   --target <profile>      smt-costdown | domestic-stock | wide-temp-margin (default: smt-costdown)
   --snapshot <file>       Optional offline device-snapshot.json path (auto-detected if sibling exists)
   --live                  Enrich devices live via running LCEDA-Pro LIB_Device API
@@ -140,6 +154,56 @@ async function runApply(flags: Record<string, string | boolean>): Promise<void> 
   }
 }
 
+async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  const specArg = typeof flags.spec === "string" ? flags.spec : undefined;
+  if (!projectArg || !specArg) {
+    throw new Error("eco-l2 requires --project <eprj3-dir> and --spec <eco-spec.json>");
+  }
+
+  const rawSpec = JSON.parse(readFileSync(resolve(specArg), "utf8")) as L2CrossModelInput & {
+    lockedDesignators?: string[];
+  };
+  const { lockedDesignators = [], ...input } = rawSpec;
+
+  if (typeof flags["override-vin"] === "string") {
+    input.circuitMaxVinV = Number(flags["override-vin"]);
+  }
+
+  const vendor =
+    typeof flags.vendor === "string" && flags.vendor !== "deterministic"
+      ? (flags.vendor as GlobalModelVendorId)
+      : undefined;
+  const model = typeof flags.model === "string" ? flags.model : undefined;
+  const outputProjectPath =
+    typeof flags["out-project"] === "string" ? resolve(flags["out-project"]) : undefined;
+
+  const simulateCollisionObstacle = flags["simulate-collision"]
+    ? { designator: lockedDesignators[0] ?? "U2", targetX: 830, targetY: 770 }
+    : undefined;
+
+  const report = await executeL2CrossModelEco({
+    projectPath: projectArg,
+    outputProjectPath,
+    input,
+    lockedDesignators,
+    vendor,
+    model,
+    simulateCollisionObstacle,
+  });
+
+  const output = flags.json
+    ? JSON.stringify(report, null, 2) + "\n"
+    : formatL2EcoMarkdown(report) + "\n";
+
+  if (typeof flags.out === "string") {
+    writeFileSync(resolve(flags.out), output, "utf8");
+    console.log(`L2 ECO report written to ${resolve(flags.out)}`);
+  } else {
+    process.stdout.write(output);
+  }
+}
+
 async function main(): Promise<void> {
   const { command, flags } = parseFlags(process.argv.slice(2));
   if (!command || command === "-h" || command === "--help" || flags.h || flags.help) {
@@ -152,6 +216,10 @@ async function main(): Promise<void> {
   }
   if (command === "apply") {
     await runApply(flags);
+    return;
+  }
+  if (command === "eco-l2") {
+    await runEcoL2(flags);
     return;
   }
   throw new Error(`Unknown command: ${command}. Run 'pcb-eco --help' for usage.`);

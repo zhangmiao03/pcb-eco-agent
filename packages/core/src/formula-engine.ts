@@ -1,3 +1,4 @@
+import { VERIFIED_BASIC_CATALOG } from "./basic-catalog.js";
 import type { FeedbackDividerSolution } from "./types.js";
 
 const E24_BASE = [
@@ -85,6 +86,76 @@ export function solveFeedbackDivider(params: {
     );
   }
   return best;
+}
+
+/**
+ * Solves a Buck/LDO feedback divider strictly using verified JLC Basic Part
+ * resistors of a given footprint (e.g. 0603), preferring practical divider
+ * impedance (10kΩ–150kΩ) and minimal output voltage error (< maxErrorPct).
+ */
+export function solveBasicPartFeedbackDivider(params: {
+  targetVoutV: number;
+  vrefV: number;
+  footprint?: string;
+  minBottomOhm?: number;
+  maxTopOhm?: number;
+  maxErrorPct?: number;
+}): FeedbackDividerSolution {
+  const {
+    targetVoutV,
+    vrefV,
+    footprint = "0603",
+    minBottomOhm = 5_000,
+    maxTopOhm = 200_000,
+    maxErrorPct = 1.0,
+  } = params;
+
+  if (!(vrefV > 0) || !(targetVoutV > vrefV)) {
+    throw new Error(`Invalid divider targets: targetVoutV=${targetVoutV}, vrefV=${vrefV}`);
+  }
+
+  const resistors = VERIFIED_BASIC_CATALOG.filter(
+    (e) =>
+      e.kind === "resistor" &&
+      e.footprint === footprint &&
+      e.valueBase !== undefined &&
+      e.valueBase > 0 &&
+      e.valueBase <= maxTopOhm,
+  );
+
+  let best: (FeedbackDividerSolution & { score: number }) | null = null;
+  for (const rBot of resistors) {
+    if ((rBot.valueBase ?? 0) < minBottomOhm) continue;
+    for (const rTop of resistors) {
+      const actualVoutV = vrefV * (1 + rTop.valueBase! / rBot.valueBase!);
+      const relativeErrorPct = (Math.abs(actualVoutV - targetVoutV) / targetVoutV) * 100;
+      if (relativeErrorPct > maxErrorPct) continue;
+      // Tie-break slightly toward ~10k-50k bottom divider for balanced noise immunity & quiescent current
+      const score = relativeErrorPct + Math.abs(Math.log10(rBot.valueBase! / 22_000)) * 0.02;
+      if (!best || score < best.score) {
+        best = {
+          targetVoutV,
+          vrefV,
+          rTopOhm: rTop.valueBase!,
+          rBottomOhm: rBot.valueBase!,
+          actualVoutV: Math.round(actualVoutV * 10000) / 10000,
+          relativeErrorPct: Math.round(relativeErrorPct * 10000) / 10000,
+          series: "E24",
+          rTopLcscId: rTop.lcscId,
+          rBottomLcscId: rBot.lcscId,
+          score,
+        };
+      }
+    }
+  }
+
+  if (!best) {
+    throw new Error(
+      `No verified JLC Basic Part (${footprint}) resistor pair satisfies error <= ${maxErrorPct}% for Vout=${targetVoutV}V, Vref=${vrefV}V`,
+    );
+  }
+  const { score: _s, ...solution } = best;
+  return solution;
 }
 
 /**
