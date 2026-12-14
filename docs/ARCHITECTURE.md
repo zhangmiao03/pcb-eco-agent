@@ -96,3 +96,19 @@ flowchart TB
 | `PCB_Drc.checkDetailed` | ✅ 实测通过；存在检查失败规则时抛 `INCOMPLETE_RESULT` | 捕获 `INCOMPLETE_RESULT` 视为未通过，拒绝误放行 |
 | `DMT_Project.createProject(..., "eprj3")` | ✅ 实测通过；新建工程会异步生成默认 `Schematic1/P1.esch2` 与 `PCB1.epcb2`，若不等同步就再调 `createBoard()` 会导致 `原理图名称不唯一` | 创建后轮询 `getAllSchematicsInfo()` 等待默认图页就绪，禁止盲目重复建板 |
 | `format validate` | ✅ `P1.esch2` 实测 `formatOk: true, error: 0`；默认空 `PCB1.epcb2` 报 `SCHEMA_REQUIRED: 4`（空板框/画布基元缺省） | 针对 `.esch2` 与完整 `.epcb2` 工程做严格校验并记录基线差异 |
+
+---
+
+## 5. 会话式 Agent Harness 状态机与交付协议
+
+Web 工作台采用三栏式 **Agent Harness 交付架构**（左侧可折叠任务会话栏 + 中央交错式思考/工具/计划审批对话流 + 右侧可拖拽产物检视侧栏 `DocPanel`），前后端遵循严格契约：
+
+1. **资源与可恢复状态机**：`Conversation -> Message / Run -> RunEvent (SSE) -> Approval -> Immutable Artifact`。
+   - `Run` 状态流转：`queued -> running -> waiting_approval -> running -> reviewing -> completed | blocked | rolled_back | failed`。
+2. **每 Run 冻结 MCP 工具合同（`tools_allow`）与 Fail-Closed 供应商边界**：
+   - 每个 `Run` 启动时冻结精确的 6 个 MCP 工具白名单（`eco_diagnose_eprj3`、`eco_solve_feedback_divider`、`eco_plan_and_apply_l2`、`eco_apply_l1_costdown`、`eco_derive_variants`、`eco_verify_three_way`）；
+   - 模型可见性与密钥就绪态严格解耦：若用户选择未配置 API Key 的模型厂商，Harness 直接显式阻断并说明原因，**绝不静默回退到其他模型供应商**。
+3. **`ExecutionPlan/v1` 审批暂停与恢复（Pause & Resume）**：
+   - 涉及 `.eprj3` 改图的高风险操作默认生成含红绿 Diff 预览与锁定区清单的 `ExecutionPlan/v1`，发出 `approval.required` 事件并暂停；用户批准后通过 `POST /api/v1/runs/:id/resume` 恢复同一 `Run`。
+4. **`HardwareAudit/v1` SHA-256 绑定独立交付核对**：
+   - 不以「模型输出了文本」当作完成。所有交付必须经过绑定当前 `.eprj3` 目录 SHA-256 指纹的独立核对器，逐项检验三端一致性（`SCH=PCB=BOM`）、锁定区 `0 mil` 漂移、反馈分压误差 `<1%` 以及异常拒改/回滚时的源工程零篡改。

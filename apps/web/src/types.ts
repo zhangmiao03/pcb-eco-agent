@@ -1,5 +1,21 @@
 export type ViewMode = "maker" | "engineer";
-export type MainSection = "case" | "custom" | "vendors" | "mcp";
+export type WorkspaceNav = "chat" | "ecosystem";
+export type HarnessExecutionPolicy = "plan_approval" | "auto_execute" | "read_only";
+export type ApprovalResolutionDecision =
+  | "approve_verified_artifact"
+  | "approve_live_eda"
+  | "keep_plan_only";
+
+export type HarnessRunStatus =
+  | "queued"
+  | "running"
+  | "waiting_approval"
+  | "reviewing"
+  | "completed"
+  | "blocked"
+  | "rolled_back"
+  | "failed"
+  | "cancelled";
 
 export interface BomDiagnosticSummary {
   totalBomParts: number;
@@ -25,7 +41,12 @@ export interface BomDiagnosticItem {
   name: string;
   footprint?: string;
   partClass: "Basic Part" | "Extended Part" | "Unknown";
-  action: "KEEP_BASIC" | "L1_BASIC_CONVERGE" | "L2_CROSS_MODEL_ECO" | "MARGIN_UPGRADE" | "MANUAL_REVIEW";
+  action:
+    | "KEEP_BASIC"
+    | "L1_BASIC_CONVERGE"
+    | "L2_CROSS_MODEL_ECO"
+    | "MARGIN_UPGRADE"
+    | "MANUAL_REVIEW";
   severity: "info" | "warn" | "critical";
   recommendedLcscId?: string;
   recommendedName?: string;
@@ -41,22 +62,6 @@ export interface BomDiagnosticReport {
   resolverMode: string;
   summary: BomDiagnosticSummary;
   items: BomDiagnosticItem[];
-}
-
-export interface ThreeWayReport {
-  consistent: boolean;
-  schCount: number;
-  pcbCount: number;
-  bomCount: number;
-  missingInPcb: string[];
-  extraInPcb: string[];
-}
-
-export interface LockAudit {
-  lockedCount: number;
-  driftedCount: number;
-  maxDriftMil: number;
-  driftedPrimitives: string[];
 }
 
 export interface FeedbackDividerSolution {
@@ -99,7 +104,6 @@ export interface L2Spec {
   existingPinNets: Record<string, string>;
   oldChip: RegulatorChip;
   candidateChip: RegulatorChip;
-  lockedDesignators?: string[];
 }
 
 export interface L2Plan {
@@ -114,41 +118,6 @@ export interface L2Plan {
   dividerSolution?: FeedbackDividerSolution;
   fbTopDesignator: string;
   fbBottomDesignator: string;
-}
-
-export interface VariantCardData {
-  id: string;
-  name: string;
-  outputPath: string;
-  u1PartAfter: string;
-  diagnostic?: BomDiagnosticReport;
-  threeWay?: ThreeWayReport;
-  lockAudit?: LockAudit;
-  highlights: string[];
-}
-
-export interface CaseOverview {
-  id: string;
-  kind: "normal" | "exception";
-  title: string;
-  subtitle: string;
-  projectPath: string;
-  outputPath?: string;
-  specPath?: string;
-  target: "smt-costdown" | "domestic-stock" | "wide-temp-margin";
-  status: string;
-  beforeDiagnostic?: BomDiagnosticReport;
-  afterDiagnostic?: BomDiagnosticReport;
-  baseDiagnostic?: BomDiagnosticReport;
-  baseThreeWay?: ThreeWayReport;
-  threeWay?: ThreeWayReport;
-  lockAudit?: LockAudit;
-  l2Spec?: L2Spec;
-  l2Plan?: L2Plan;
-  wideTempIcGuard?: L2Plan;
-  variants?: VariantCardData[];
-  metrics?: Record<string, unknown>;
-  reportMarkdown?: string;
 }
 
 export interface VendorInfo {
@@ -167,26 +136,193 @@ export interface BenchmarkScorecard {
   model: string;
   runAt: string;
   version?: string;
+  gitCommit?: string;
   passedCases: number;
   totalCases: number;
   dividerErrorPct?: number;
   guardrailPrecisionPct?: number;
   avgLatencyMs?: number;
-  caseResults?: Array<{
-    caseId: string;
-    passed: boolean;
-    latencyMs: number;
-    note: string;
+}
+
+export interface StarterScenario {
+  id: string;
+  tag: string;
+  title: string;
+  prompt: string;
+  projectPath: string;
+  specPath?: string;
+  badge: string;
+}
+
+export interface ConversationMessage {
+  message_id: string;
+  conversation_id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  run_id?: string;
+}
+
+export interface HarnessToolDiff {
+  path?: string;
+  oldLines: string[];
+  newLines: string[];
+}
+
+export interface ToolTrace {
+  tool_call_id: string;
+  tool_name: string;
+  verb_zh: string;
+  arg_summary: string;
+  args: Record<string, unknown>;
+  status: "running" | "completed" | "blocked" | "failed";
+  startedAt: number;
+  finishedAt?: number;
+  elapsedMs?: number;
+  result?: {
+    ok: boolean;
+    status: "success" | "blocked" | "error";
+    data: unknown;
+    message: string;
+    error: string | null;
+    elapsedMs: number;
+    diff?: HarnessToolDiff;
+  };
+}
+
+export interface HarnessExecutionPlan {
+  contract: "ExecutionPlan/v1";
+  plan_id: string;
+  title: string;
+  intent: string;
+  targetProfile: string;
+  projectPath: string;
+  frozenMcpTools: string[];
+  steps: Array<{
+    id: string;
+    title: string;
+    toolName: string;
+    risk: "read" | "write_eda" | "verify";
+  }>;
+  diffPreview: {
+    removed: string[];
+    added: string[];
+    lockedSummary: string;
+  };
+}
+
+export interface HarnessApprovalRequest {
+  approval_id: string;
+  run_id: string;
+  status: "pending" | "resolved";
+  decision?: ApprovalResolutionDecision;
+  title: string;
+  summary: string;
+  plan: HarnessExecutionPlan;
+  options: Array<{
+    id: ApprovalResolutionDecision;
+    label: string;
+    description: string;
+    recommended?: boolean;
+    requiresLiveEda?: boolean;
   }>;
 }
 
-export interface OverviewPayload {
-  generatedAt: string;
-  repoRoot: string;
+export interface HardwareAuditReceipt {
+  contract: "HardwareAudit/v1";
+  status: "passed" | "blocked" | "rolled_back";
+  summaryTitle: string;
+  boundProjectSha256: string;
+  repairedOrRolledBackNote?: string;
+  checks: Array<{
+    id: string;
+    title: string;
+    status: "passed" | "failed" | "not_verified";
+    scope: string[];
+    findings: string[];
+    notes?: string[];
+  }>;
+}
+
+export interface HarnessArtifact {
+  artifact_id: string;
+  run_id: string;
+  conversation_id: string;
+  title: string;
+  filename: string;
+  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report";
+  media_type: string;
+  sha256: string;
+  createdAt: string;
+  summary: string;
+  payload: unknown;
+}
+
+export interface HarnessRun {
+  run_id: string;
+  conversation_id: string;
+  status: HarnessRunStatus;
+  prompt: string;
+  projectPath: string;
+  specPath?: string;
+  caseHint?: string;
+  vendor: string;
+  modelUsed: string;
+  executionPolicy: HarnessExecutionPolicy;
+  parsedIntent: {
+    intent: string;
+    targetProfile: string;
+    extractedSummary: string;
+  };
+  frozenMcpTools: string[];
+  stages: Array<{
+    id: string;
+    title: string;
+    detail?: string;
+    status: "running" | "completed" | "failed";
+  }>;
+  thoughts: string[];
+  tools: ToolTrace[];
+  approval?: HarnessApprovalRequest;
+  auditReceipt?: HardwareAuditReceipt;
+  artifactIds: string[];
+  finalAnswerMarkdown?: string;
+  errorText?: string;
+  timing: {
+    prepareMs: number;
+    toolsMs: number;
+    reviewMs: number;
+    totalMs: number;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationSummary {
+  conversation_id: string;
+  title: string;
+  projectPath: string;
+  specPath?: string;
+  caseHint?: string;
+  createdAt: string;
+  updatedAt: string;
+  statusSummary: HarnessRunStatus | "idle";
+  messages: ConversationMessage[];
+  runIds: string[];
+}
+
+export interface BootstrapPayload {
+  workspace: {
+    id: string;
+    name: string;
+    repoRoot: string;
+  };
   lcedaProAvailable: boolean;
   lcedaProPath: string;
   mcpServerPath: string;
+  frozenMcpTools: string[];
   vendors: VendorInfo[];
   benchmarks: BenchmarkScorecard[];
-  cases: CaseOverview[];
+  conversations: ConversationSummary[];
+  starters: StarterScenario[];
 }

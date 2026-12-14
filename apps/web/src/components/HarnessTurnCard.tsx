@@ -1,0 +1,335 @@
+import { useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  FileText,
+  ListChecks,
+  Loader2,
+  ShieldCheck,
+  Wrench,
+} from "lucide-react";
+import type {
+  ApprovalResolutionDecision,
+  HarnessArtifact,
+  HarnessRun,
+  HarnessToolDiff,
+  ToolTrace,
+} from "../types";
+
+interface Props {
+  run: HarnessRun;
+  artifacts: HarnessArtifact[];
+  selectedArtifactId?: string;
+  onSelectArtifact: (artifact: HarnessArtifact) => void;
+  onResolveApproval: (runId: string, approvalId: string, decision: ApprovalResolutionDecision) => void;
+  resolvingApproval?: boolean;
+}
+
+function SimpleMarkdown({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <div className="ai-answer">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} style={{ height: 6 }} />;
+        if (trimmed.startsWith("### ")) {
+          return (
+            <h3 key={idx} style={{ fontSize: 15.5, margin: "4px 0 6px" }}>
+              {renderInline(trimmed.slice(4))}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith("- ") || /^\d+\.\s/.test(trimmed)) {
+          const body = trimmed.replace(/^(?:-\s+|\d+\.\s+)/, "");
+          return (
+            <div key={idx} style={{ display: "flex", gap: 8, marginBottom: 4 }}>
+              <span style={{ color: "var(--ink-3)" }}>•</span>
+              <div style={{ flex: 1 }}>{renderInline(body)}</div>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInline(trimmed)}</p>;
+      })}
+    </div>
+  );
+}
+
+function renderInline(raw: string) {
+  const cleaned = raw.replace(/\$V_\{ref\}=([^$\\]+)(?:\\text\{V\})?\$/g, "Vref=$1V");
+  const tokens = cleaned.split(/(\*\*`[^`]+`\*\*|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**`") && tok.endsWith("`**")) {
+      return (
+        <strong key={i}>
+          <code>{tok.slice(3, -3)}</code>
+        </strong>
+      );
+    }
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      return <strong key={i}>{tok.slice(2, -2).replace(/`/g, "")}</strong>;
+    }
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      return <code key={i}>{tok.slice(1, -1)}</code>;
+    }
+    if (tok.startsWith("*") && tok.endsWith("*")) {
+      return <em key={i}>{tok.slice(1, -1)}</em>;
+    }
+    return <span key={i}>{tok}</span>;
+  });
+}
+
+function DiffBlock({ diff }: { diff: HarnessToolDiff }) {
+  return (
+    <div className="harness-diff">
+      {diff.path && <div className="harness-diff-path">{diff.path}</div>}
+      <div>
+        {diff.oldLines.map((l, i) => (
+          <div key={`o-${i}`} className="diff-line del">
+            <span>-</span>
+            <span>{l}</span>
+          </div>
+        ))}
+        {diff.newLines.map((l, i) => {
+          const isBlocked = l.startsWith("[BLOCKED]");
+          return (
+            <div key={`n-${i}`} className={`diff-line ${isBlocked ? "del" : "add"}`}>
+              <span>{isBlocked ? "!" : "+"}</span>
+              <span>{l}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ToolCard({ tool }: { tool: ToolTrace }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className={`tool-block ${tool.status}`}>
+      <div className="tool-block-head" onClick={() => setExpanded((v) => !v)}>
+        <Wrench size={13} color="var(--ink-3)" />
+        <span className="tool-block-verb">{tool.verb_zh}</span>
+        <span className="tool-block-args mono">{tool.arg_summary}</span>
+        <span className="tool-block-right">
+          {tool.status === "running" && <Loader2 size={13} className="spin" />}
+          {tool.status === "completed" && <span style={{ color: "var(--ok)", fontWeight: 700 }}>✓</span>}
+          {(tool.status === "blocked" || tool.status === "failed") && (
+            <span style={{ color: "var(--danger)", fontWeight: 700 }}>✕</span>
+          )}
+          {tool.elapsedMs !== undefined && (
+            <span className="mono">in {(tool.elapsedMs / 1000).toFixed(2)}s</span>
+          )}
+          <span>{expanded ? "∨" : "›"}</span>
+        </span>
+      </div>
+      {expanded && (
+        <div className="tool-block-detail">
+          <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
+            MCP 工具：<code className="mono">{tool.tool_name}</code>
+          </div>
+          {tool.result?.message && (
+            <div style={{ fontSize: 12.5, color: "var(--ink-1)" }}>{tool.result.message}</div>
+          )}
+          {tool.result?.diff && <DiffBlock diff={tool.result.diff} />}
+          <pre className="tool-pre">{JSON.stringify(tool.args, null, 2)}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function HarnessTurnCard({
+  run,
+  artifacts,
+  selectedArtifactId,
+  onSelectArtifact,
+  onResolveApproval,
+  resolvingApproval,
+}: Props) {
+  const isLive = run.status === "queued" || run.status === "running" || run.status === "reviewing";
+  const [processOpen, setProcessOpen] = useState(true);
+  const runArtifacts = artifacts.filter((a) => run.artifactIds.includes(a.artifact_id));
+
+  return (
+    <div className="harness-turn">
+      {/* 1. Interleaved Thought & Tool Process Trace */}
+      <div className="process-box">
+        <button
+          type="button"
+          className="process-toggle"
+          onClick={() => setProcessOpen((v) => !v)}
+        >
+          {processOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <span>
+            {isLive
+              ? "正在执行工程推理与工具链..."
+              : `思考与工具轨迹（${run.tools.length} 项 MCP 工具 · ${run.stages.length} 个阶段）`}
+          </span>
+        </button>
+
+        {processOpen && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {run.stages[0] && (
+              <div className="thought-note">
+                <strong style={{ color: "var(--ink-2)" }}>{run.stages[0].title}：</strong>
+                {run.stages[0].detail}
+              </div>
+            )}
+            {run.thoughts.map((t, i) => (
+              <div key={i} className="thought-note">
+                {t}
+              </div>
+            ))}
+            {run.tools.map((t) => (
+              <ToolCard key={t.tool_call_id} tool={t} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 2. ExecutionPlan/v1 Pause & Resume Approval Card */}
+      {run.approval && run.status === "waiting_approval" && (
+        <div className="approval-card">
+          <div className="approval-head">
+            <div className="approval-title">
+              <ListChecks size={16} color="var(--warm-ink)" />
+              {run.approval.title}
+            </div>
+            <span className="badge badge-warn mono">等待你的批准</span>
+          </div>
+          <div style={{ fontSize: 13, color: "var(--ink-2)" }}>{run.approval.summary}</div>
+
+          <div className="plan-steps-list">
+            {run.approval.plan.steps.map((s, idx) => (
+              <div key={s.id} className="plan-step-row">
+                <span className="step-num">{idx + 1}</span>
+                <div style={{ flex: 1 }}>
+                  <div>{s.title}</div>
+                  <div className="mono" style={{ fontSize: 11, color: "var(--ink-3)" }}>
+                    工具: {s.toolName} · 权限级别: {s.risk}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <DiffBlock
+            diff={{
+              path: `变更预览 · ${run.approval.plan.diffPreview.lockedSummary}`,
+              oldLines: run.approval.plan.diffPreview.removed,
+              newLines: run.approval.plan.diffPreview.added,
+            }}
+          />
+
+          <div className="approval-actions">
+            {run.approval.options.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={resolvingApproval}
+                className={`plan-btn ${opt.recommended ? "plan-btn-primary" : ""}`}
+                title={opt.description}
+                onClick={() =>
+                  onResolveApproval(run.run_id, run.approval!.approval_id, opt.id)
+                }
+              >
+                {resolvingApproval && opt.recommended ? "执行中..." : opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 3. Final Assistant Answer */}
+      {run.finalAnswerMarkdown && <SimpleMarkdown text={run.finalAnswerMarkdown} />}
+
+      {/* 4. Clickable Artifact Delivery Cards */}
+      {runArtifacts.length > 0 && (
+        <div className="delivery-files-grid">
+          {runArtifacts.map((art) => (
+            <button
+              key={art.artifact_id}
+              type="button"
+              className={`delivery-file-card ${
+                selectedArtifactId === art.artifact_id ? "active" : ""
+              }`}
+              onClick={() => onSelectArtifact(art)}
+            >
+              <div className="delivery-file-icon">
+                <FileText size={17} />
+              </div>
+              <div className="delivery-file-info">
+                <div className="delivery-file-title">{art.title}</div>
+                <div className="delivery-file-sub">{art.summary}</div>
+              </div>
+              <span style={{ fontSize: 12, color: "var(--ink-3)" }}>查看 ›</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* 5. MiiMiao Independent DeliveryCheckReceipt (HardwareAudit/v1) */}
+      {run.auditReceipt && (
+        <details className={`delivery-check-receipt ${run.auditReceipt.status}`}>
+          <summary>
+            {run.auditReceipt.status === "passed" ? (
+              <ShieldCheck size={16} color="var(--ok)" />
+            ) : (
+              <CircleAlert size={16} color="var(--danger)" />
+            )}
+            <span>{run.auditReceipt.summaryTitle}</span>
+            <span className="delivery-receipt-meta mono">
+              {run.auditReceipt.contract} · SHA {run.auditReceipt.boundProjectSha256.slice(0, 10)}
+            </span>
+            {run.auditReceipt.repairedOrRolledBackNote && (
+              <span className="delivery-receipt-meta">
+                {run.auditReceipt.repairedOrRolledBackNote}
+              </span>
+            )}
+            <ChevronDown size={14} style={{ marginLeft: "auto" }} />
+          </summary>
+          <div className="delivery-receipt-body">
+            {run.auditReceipt.checks.map((chk) => (
+              <div key={chk.id}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                  {chk.status === "passed" ? (
+                    <Check size={14} color="var(--ok)" />
+                  ) : (
+                    <CircleAlert size={14} color="var(--danger)" />
+                  )}
+                  <span>{chk.title}</span>
+                </div>
+                <div style={{ color: "var(--ink-3)", fontSize: 11.5, margin: "2px 0 4px 20px" }}>
+                  核对范围：{chk.scope.join(" · ")}
+                </div>
+                <ul style={{ margin: "0 0 4px 20px", paddingLeft: 16 }}>
+                  {chk.findings.map((f, i) => (
+                    <li key={i}>{f}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {/* 6. Server-recorded TaskReceipt Line */}
+      {run.timing.totalMs > 0 && (
+        <div className="task-receipt-line mono">
+          <span>准备 {run.timing.prepareMs}ms</span>
+          <span>·</span>
+          <span>工具 {run.timing.toolsMs}ms</span>
+          <span>·</span>
+          <span>独立审核 {run.timing.reviewMs}ms</span>
+          <span>·</span>
+          <span>总计 {run.timing.totalMs}ms</span>
+          <span>·</span>
+          <span>模型: {run.modelUsed}</span>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -6,14 +6,18 @@ import {
   auditLockedZoneDrift,
   DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
+  FROZEN_HARNESS_MCP_TOOLS,
   GLOBAL_MODEL_VENDORS,
   planL2CrossModelEco,
   solveBasicPartFeedbackDivider,
+  type ApprovalResolutionDecision,
   type BomDiagnosticReport,
   type EcoVariantTarget,
   type GlobalModelVendorId,
+  type HarnessExecutionPolicy,
   type L2CrossModelInput,
 } from "@pcb-eco/core";
+import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
   enrichBomParts,
   executeL1EcoApply,
@@ -376,14 +380,17 @@ function serveStatic(reqUrl: string, res: ServerResponse, webDistDir: string): b
 export async function startWorkbenchServer(options: {
   port?: number;
   host?: string;
-} = {}): Promise<{ close: () => Promise<void>; port: number; host: string }> {
+} = {}): Promise<{ close: () => Promise<void>; port: number; host: string; harness: PcbEcoHarnessEngine }> {
   const port = options.port ?? 3180;
   const host = options.host ?? "127.0.0.1";
   const webDistDir = join(REPO_ROOT, "apps", "web", "dist");
+  const harness = new PcbEcoHarnessEngine();
 
   const server = createServer(async (req, res) => {
     const method = req.method ?? "GET";
     const url = req.url ?? "/";
+    const parsedUrl = new URL(url, `http://${host}:${port}`);
+    const pathname = parsedUrl.pathname;
 
     if (method === "OPTIONS") {
       res.writeHead(204, {
@@ -396,8 +403,227 @@ export async function startWorkbenchServer(options: {
     }
 
     try {
-      if (method === "GET" && url.startsWith("/api/health")) {
+      if (method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, { ok: true, lcedaProAvailable: existsSync(DEFAULT_LCEDA_BIN) });
+        return;
+      }
+
+      // =======================================================================
+      // MiiMiao-Style Harness v1 API (/api/v1/*)
+      // =======================================================================
+      if (method === "GET" && pathname === "/api/v1/bootstrap") {
+        const casesRoot = join(REPO_ROOT, "benchmarks", "cases");
+        const vendors = Object.values(GLOBAL_MODEL_VENDORS).map((v) => ({
+          ...v,
+          apiKeyConfigured: Boolean(process.env[v.envApiKey]),
+        }));
+        sendJson(res, 200, {
+          workspace: {
+            id: "ws_pcb_eco_local",
+            name: "嘉立创EDA .eprj3 本地工作区",
+            repoRoot: REPO_ROOT,
+          },
+          lcedaProAvailable: harness.isLcedaAvailable(),
+          lcedaProPath: DEFAULT_LCEDA_BIN,
+          mcpServerPath: join(REPO_ROOT, "packages/mcp-server/dist/index.js"),
+          frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
+          vendors,
+          benchmarks: loadSavedBenchmarks(),
+          conversations: harness.listConversations(),
+          starters: [
+            {
+              id: "case-01",
+              tag: "SMT 基础库降本",
+              title: "把 22 颗器件工程批量收敛到立创基础库，保护 100V 高压电容不降级",
+              prompt:
+                "帮我扫描这个工程的 BOM，把能安全收敛的扩展库阻容批量替换成嘉立创基础库节省换料费，注意高压电容不要降级耐压。",
+              projectPath: join(casesRoot, "case-01-smt-basic-costdown/project"),
+              badge: "省 ¥260 · 0 漂移",
+            },
+            {
+              id: "case-02",
+              tag: "缺货非 P2P 跨型号改图",
+              title: "TI TPS54331 (8脚) 缺货换国产矽力杰 SY8113 (6脚)，联动重算 3.3V 分压",
+              prompt:
+                "U1 TPS54331DR 缺货了，请帮我跨型号重构为国产现货 SY8113BADC，自动重算 3.3V 基础库分压电阻并完成局部围栏核对。",
+              projectPath: join(casesRoot, "case-02-power-non-p2p-eco/project"),
+              specPath: join(casesRoot, "case-02-power-non-p2p-eco/eco-spec.json"),
+              badge: "8P→6P · 误差 0.83%",
+            },
+            {
+              id: "case-03",
+              tag: "单母版双变体派生",
+              title: "从同一母版并行派生「国产现货降本版」与「+125℃ 工业宽温加固版」",
+              prompt:
+                "基于这套电源母版，同时帮我派生「国产现货降本版」和「+125℃ 宽温高耐压加固版」两套 .eprj3，并核对三端一致性。",
+              projectPath: join(casesRoot, "case-03-multi-variant-derive/project"),
+              specPath: join(casesRoot, "case-03-multi-variant-derive/eco-spec.json"),
+              badge: "1→2 套 · 13/13/13",
+            },
+            {
+              id: "case-04",
+              tag: "异常门禁 · 24V 过压拦截",
+              title: "24V 工业母线尝试替换 18V 芯片，验证确定性耐压门禁零改动拒改",
+              prompt:
+                "当前母线输入电压升到了 24V，帮我检查并尝试把 U1 替换成 SY8113BADC，看是否满足 1.2x 安全耐压降额。",
+              projectPath: join(casesRoot, "case-02-power-non-p2p-eco/project"),
+              specPath: join(casesRoot, "case-02-power-non-p2p-eco/eco-spec.json"),
+              badge: "18V < 28.8V 阻断",
+            },
+            {
+              id: "case-05",
+              tag: "异常回滚 · 封装空间干涉",
+              title: "局部围栏内锁定芯片 U2 距离过近 (36.1 mil)，验证自动事务回滚",
+              prompt:
+                "执行 U1 跨型号替换并模拟锁定器件 U2 进入封装禁区发生空间干涉，验证自动 rollbackCommandGroup 回滚与源工程零损坏。",
+              projectPath: join(casesRoot, "case-02-power-non-p2p-eco/project"),
+              specPath: join(casesRoot, "case-02-power-non-p2p-eco/eco-spec.json"),
+              badge: "SHA-256 零损坏",
+            },
+          ],
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/conversations") {
+        sendJson(res, 200, { conversations: harness.listConversations() });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/conversations") {
+        const body = await readJsonBody(req);
+        const conv = harness.createConversation({
+          title: typeof body.title === "string" ? body.title : undefined,
+          projectPath: typeof body.projectPath === "string" ? body.projectPath : undefined,
+          specPath: typeof body.specPath === "string" ? body.specPath : undefined,
+          caseHint: typeof body.caseHint === "string" ? body.caseHint : undefined,
+        });
+        sendJson(res, 201, { conversation: conv });
+        return;
+      }
+
+      const convDetailMatch = pathname.match(/^\/api\/v1\/conversations\/([^/]+)$/);
+      if (method === "GET" && convDetailMatch) {
+        const detail = harness.getConversation(decodeURIComponent(convDetailMatch[1]));
+        if (!detail) {
+          sendJson(res, 404, { error: "Conversation not found" });
+          return;
+        }
+        sendJson(res, 200, detail);
+        return;
+      }
+
+      const convMsgMatch = pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/messages$/);
+      if (method === "POST" && convMsgMatch) {
+        const body = await readJsonBody(req);
+        const prompt = String(body.prompt ?? "").trim();
+        if (!prompt) {
+          sendJson(res, 400, { error: "Missing prompt" });
+          return;
+        }
+        const out = await harness.submitMessage({
+          conversationId: decodeURIComponent(convMsgMatch[1]),
+          prompt,
+          projectPath: typeof body.projectPath === "string" ? body.projectPath : undefined,
+          specPath: typeof body.specPath === "string" ? body.specPath : undefined,
+          caseHint: typeof body.caseHint === "string" ? body.caseHint : undefined,
+          vendor:
+            typeof body.vendor === "string"
+              ? (body.vendor as GlobalModelVendorId | "deterministic")
+              : "deterministic",
+          model: typeof body.model === "string" ? body.model : undefined,
+          sessionApiKey: typeof body.sessionApiKey === "string" ? body.sessionApiKey : undefined,
+          executionPolicy:
+            typeof body.executionPolicy === "string"
+              ? (body.executionPolicy as HarnessExecutionPolicy)
+              : "plan_approval",
+        });
+        sendJson(res, 201, out);
+        return;
+      }
+
+      const runDetailMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
+      if (method === "GET" && runDetailMatch) {
+        const run = harness.getRun(decodeURIComponent(runDetailMatch[1]));
+        if (!run) {
+          sendJson(res, 404, { error: "Run not found" });
+          return;
+        }
+        sendJson(res, 200, { run });
+        return;
+      }
+
+      const runEventsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
+      if (method === "GET" && runEventsMatch) {
+        const runId = decodeURIComponent(runEventsMatch[1]);
+        const run = harness.getRun(runId);
+        if (!run) {
+          sendJson(res, 404, { error: "Run not found" });
+          return;
+        }
+        const afterSeq = Number(parsedUrl.searchParams.get("after") ?? 0);
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "Access-Control-Allow-Origin": "*",
+        });
+
+        const sendSse = (evt: unknown, seq: number) => {
+          res.write(`id: ${seq}\ndata: ${JSON.stringify(evt)}\n\n`);
+        };
+
+        for (const evt of harness.getRunEventsAfter(runId, afterSeq)) {
+          sendSse(evt, evt.sequence);
+        }
+
+        const latest = harness.getRun(runId);
+        if (
+          latest &&
+          ["completed", "blocked", "rolled_back", "failed", "cancelled"].includes(latest.status)
+        ) {
+          res.end();
+          return;
+        }
+
+        const unsub = harness.subscribeRun(runId, (evt) => {
+          sendSse(evt, evt.sequence);
+          if (evt.type === "run.completed" || evt.type === "run.failed") {
+            unsub();
+            res.end();
+          }
+        });
+        req.on("close", () => unsub());
+        return;
+      }
+
+      const runResumeMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/resume$/);
+      if (method === "POST" && runResumeMatch) {
+        const body = await readJsonBody(req);
+        const approvalId = String(body.approvalId ?? "");
+        const decision = String(body.decision ?? "approve_verified_artifact") as ApprovalResolutionDecision;
+        const updated = await harness.resumeRunApproval({
+          runId: decodeURIComponent(runResumeMatch[1]),
+          approvalId,
+          decision,
+        });
+        sendJson(res, 200, { run: updated });
+        return;
+      }
+
+      const artifactMatch = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
+      if (method === "GET" && artifactMatch) {
+        const artifact = harness.getArtifact(decodeURIComponent(artifactMatch[1]));
+        if (!artifact) {
+          sendJson(res, 404, { error: "Artifact not found" });
+          return;
+        }
+        sendJson(res, 200, { artifact });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/bench/artifacts") {
+        sendJson(res, 200, { artifacts: harness.listArtifacts() });
         return;
       }
 
@@ -568,6 +794,7 @@ export async function startWorkbenchServer(options: {
   return {
     port,
     host,
+    harness,
     close: () =>
       new Promise<void>((resolveClose, rejectClose) => {
         server.close((err) => (err ? rejectClose(err) : resolveClose()));
