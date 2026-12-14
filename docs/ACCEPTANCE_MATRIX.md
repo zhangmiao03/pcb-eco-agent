@@ -9,9 +9,9 @@
 | 编号 | 立项核心目标 | 量化验收标准 | 当前状态 | 证据路径 |
 |---|---|---|---|---|
 | **M1** | 供应链与裕量分级诊断 | 识别 `.eprj3` 全部 BOM 器件的立创 C 编号、`Basic/Extended Part` 类别、电气规格与耐压/温区裕量隐患，输出结构化诊断 JSON | `[x] 已实现并实测` | `packages/core/src/bom-diagnoser.ts`、`packages/eda-bridge/src/eprj3-reader.ts`、`benchmarks/cases/case-01-smt-basic-costdown/diagnose-report.md` |
-| **M2** | 跨手册推理与确定性公式验算 | 解析新旧 Datasheet 核验耐压/电流/压差/使能逻辑与引脚映射；确定性公式引擎输出反馈分压阻值（拟合基础库 E24/E96，理论误差 `< 1%`） | `[ ] 待实现` | — |
-| **M3** | ECO 局部围栏与事务级三端改图 | 支持 1:1 `replace` 与非 Pin-to-Pin 原理图重连、双屏障等待、`importChanges(uuid, true)`、锁定区 0 漂移、局部飞线归零与异常 `rollbackCommandGroup` 回滚 | `[ ] 待实现` | — |
-| **M4** | 闭环复验、双视角交付与 Skill/MCP | 自动复跑 `SCH_Drc`/`PCB_Drc.checkDetailed`/`format validate`；画布 `generateIndicatorMarkers` 高亮；输出 ECO 变更单 + Web 双视角工作台 + CLI/Skill/MCP + `eco-bench` | `[ ] 待实现` | — |
+| **M2** | 跨手册推理与确定性公式验算 | 解析新旧 Datasheet 核验耐压/电流/压差/使能逻辑与引脚映射；确定性公式引擎输出反馈分压阻值（拟合基础库 E24/E96，理论误差 `< 1%`） | `[x] 已实现并实测` | `packages/core/src/formula-engine.ts`、`packages/core/src/llm-harness.ts`、`benchmarks/cases/case-02-power-non-p2p-eco/l2-eco-report.md` |
+| **M3** | ECO 局部围栏与事务级三端改图 | 支持 1:1 `replace` 与非 Pin-to-Pin 原理图重连、双屏障等待、`importChanges(uuid, true)`、锁定区 0 漂移、局部飞线归零与异常 `rollbackCommandGroup` 回滚 | `[x] 已实现并实测` | `packages/eda-bridge/src/eco-executor.ts`、`packages/eda-bridge/src/l2-eco-executor.ts`、`benchmarks/cases/case-05-err-pcb-collision/case-05-report.md` |
+| **M4** | 闭环复验、双视角交付与 Skill/MCP | 自动复跑 `SCH_Drc`/`PCB_Drc.checkDetailed`/`format validate`；画布 `generateIndicatorMarkers` 高亮；输出 ECO 变更单 + Web 双视角工作台 + CLI/Skill/MCP + `eco-bench` | `[~] 复验/高亮/CLI已实现，待补 Web/MCP/eco-bench` | `packages/cli/src/index.ts` |
 
 ---
 
@@ -20,10 +20,10 @@
 | 案例 ID | 场景 | 输入工程 | 硬性通过断言 | 状态 |
 |---|---|---|---|---|
 | **Case 01（正常）** | 开源工程 SMT 基础库批量降本 | `benchmarks/cases/case-01-smt-basic-costdown`（22 颗实测器件，含 20 颗扩展库） | 扩展库收敛至 `Basic Part`；量化输出换料费节省；ERC/DRC 0 新增违例；锁定区坐标 0 漂移；`format validate` 通过 | `[x] 端到端真机验收通过`（基础库 `9.1% → 81.8%`，省 ¥260，锁定区 6 颗 `0 mil` 漂移，`eco-report.md`） |
-| **Case 02（正常）** | 电源芯片缺货非 Pin-to-Pin 跨型号改版 | `benchmarks/cases/case-02-power-non-p2p-eco`（不同引脚定义/基准电压 $V_{ref}$ 稳压芯片） | 自动重算并替换外围反馈电阻（误差 `< 1%`）；原理图重连正确；PCB 局部围栏飞线清零（`ratlines === 0`）；`format validate` 通过 | `[ ] 待构建与实测` |
+| **Case 02（正常）** | 电源芯片缺货非 Pin-to-Pin 跨型号改版 | `benchmarks/cases/case-02-power-non-p2p-eco`（TI `TPS54331DR` 8 脚 $V_{ref}=0.8\text{V}$ → 矽力杰 `SY8113BADC` 6 脚 $V_{ref}=0.6\text{V}$） | 自动重算并替换外围反馈电阻（误差 `< 1%`）；原理图重连正确；PCB 局部围栏飞线清零（`ratlines === 0`）；`format validate` 通过 | `[x] 端到端真机验收通过`（`REPLACE_REJECTED` → 6 脚自动重连、`R1=C25803/R2=C31850` 误差 `0.83%`、8 颗锁定区 `0 mil` 漂移、局部布线 10 段飞线归零，`l2-eco-report.md`） |
 | **Case 03（正常）** | 同源母版多变体派生 | `benchmarks/cases/case-03-multi-variant-derive` | 从同一母版派生「国产现货版」与「宽温/耐压加固版」两套 `.eprj3`；原理图/PCB/BOM 三端 100% 一致；输出完整 ECO 单 | `[ ] 待构建与实测` |
-| **Case 04（异常）** | 电气规格越限拦截 | `benchmarks/cases/case-04-err-spec-violation`（替代料耐压/电流/温区不满足工况） | Agent 依据手册硬指标准确拒改；原 `.eprj3` 全部文件 SHA-256 哈希 0 改动；输出越限参数与手册依据 | `[ ] 待构建与实测` |
-| **Case 05（异常）** | PCB 局部空间干涉自动回滚 | `benchmarks/cases/case-05-err-pcb-collision`（新封装与锁定安装孔/相邻器件物理重叠） | 检出几何干涉；触发 `rollbackCommandGroup` + 快照回滚；原工程 0 损坏；输出冲突坐标与改板建议 | `[ ] 待构建与实测` |
+| **Case 04（异常）** | 电气规格越限拦截 | `benchmarks/cases/case-04-err-spec-violation`（24V 工况拟替换 18V 耐压 `SY8113BADC`） | Agent 依据手册硬指标准确拒改；原 `.eprj3` 全部文件 SHA-256 哈希 0 改动；输出越限参数与手册依据 | `[x] 端到端真机验收通过`（`18V < 24V × 1.2 = 28.8V` 门禁前拦截、SHA-256 100% 零改动，`case-04-report.md`） |
+| **Case 05（异常）** | PCB 局部空间干涉自动回滚 | `benchmarks/cases/case-05-err-pcb-collision`（新封装与锁定器件物理重叠） | 检出几何干涉；触发 `rollbackCommandGroup` + 快照回滚；原工程 0 损坏；输出冲突坐标与改板建议 | `[x] 端到端真机验收通过`（检出间距 `36.1 mil < 140 mil` 触发 `rollbackCommandGroup` 回滚、SHA-256 100% 零改动，`case-05-report.md`） |
 
 ---
 

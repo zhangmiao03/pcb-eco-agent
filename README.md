@@ -59,27 +59,32 @@ pcb-eco-agent/
 
 ## 四、项目当前状态（如实标注）
 
-> 当前处于 **Phase 1（确定性内核与诊断引擎阶段）**，以下状态随每次真实 Commit 同步更新：
+> 当前处于 **Phase 2（核心改版引擎与 5 大验收案例冲刺阶段 — 已真机跑通 4 / 5 案例）**，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
-- [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测（`pnpm probe:eda` 17s 跑通：`LIB_Device.getByLcscIds` → `SCH_Source*` 放置/引脚几何/`replace` 替料 → `waitForPersistReady` → `PCB_Document.importChanges(uuid, true)` → `beginCommandGroup`/`rollbackCommandGroup` 事务回滚 → `PCB_Drc.checkDetailed` → `P1.esch2` `format validate` 0 错误）
-- [x] 实现确定性电路公式引擎、规格解析器、`.eprj3` 多文档（`DEVICE` 继承 + `SCH_PAGE` + `PCB`）离线/在线双层解析器、BOM 齐套与耐压防降级诊断引擎及 `pcb-eco diagnose` CLI
-- [x] 构建并端到端真机跑通首个真实 `.eprj3` 基准工程 `benchmarks/cases/case-01-smt-basic-costdown`（`pcb-eco apply` 实测把 16 颗 / 13 种扩展库阻容原地替换为立创基础库，基础库占比 `9.1% → 81.8%`，参考节省 ¥260 换料费；同时触发「禁止耐压降级」护栏拦截 3 颗高耐压电容；锁定区 6 颗 `0 mil` 漂移，`SCH_Drc` 0 新增，`PCB_Drc.checkDetailed` 0 新增，`format validate` 0 错误）
-- [ ] 实现多模型统一 Harness 路由与 L2 非 Pin-to-Pin 电源芯片替料（Case 02–05）
-- [ ] 构建 Web 双视角工作台与 Skill/MCP（Phase 3）
-- [ ] 完成 10 家全球模型厂商 `eco-bench` 同版本横向实测与演示视频（Phase 4）
+- [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测
+- [x] 实现确定性电路公式引擎（含立创基础库反馈分压求解）、10 家全球模型厂商统一 JSON Schema Harness 路由（`packages/core/src/llm-harness.ts`）、`.eprj3` 离线/在线解析器、BOM 诊断与「禁止耐压降级」护栏
+- [x] **Case 01（正常）真机验收通过**：`pcb-eco apply` 原地将 16 颗 / 13 种扩展库阻容收敛为立创基础库（`9.1% → 81.8%`，省 ¥260），拦截 3 颗高耐压电容，6 颗锁定件 `0 mil` 漂移，DRC 0 新增，`format validate` 0 错误
+- [x] **Case 02（正常）真机验收通过**：`pcb-eco eco-l2` 在实测触发 `REPLACE_REJECTED` 后自动完成 `TPS54331DR (8 脚, Vref=0.8V) → SY8113BADC (6 脚, Vref=0.6V)` 跨型号改版，重算基础库分压电阻 `R1=100kΩ(C25803)/R2=22kΩ(C31850)`（输出 `3.3273V`，误差 `0.83%`），自动重连 6 脚、8 颗锁定件 `0 mil` 漂移、局部布线 10 段使飞线归零（`0 → 0`）、`format validate` 0 错误
+- [x] **Case 04（异常）真机验收通过**：24V 工况尝试替换 18V 耐压 `SY8113BADC` 时门禁前拦截，源 `.eprj3` SHA-256 100% 零改动
+- [x] **Case 05（异常）真机验收通过**：模拟锁定器件进入 `U1` 封装禁区（`36.1 mil < 140 mil`）后自动触发 `rollbackCommandGroup` 回滚并输出坐标级改板建议，源工程零改动
+- [ ] 完成 **Case 03（同源母版派生国产现货版 + 宽温加固版双变体）** 真机闭环
+- [ ] 构建 Web 双视角工作台、MCP Server 与 `eco-bench` 10 家全球模型厂商实测矩阵（Phase 3–4）
 
 ### 快速体验（当前已可运行命令）
 
 ```bash
 pnpm install && pnpm build && pnpm test
-# 1) 离线零依赖运行 Case 01 诊断（自动读取随仓 device-snapshot.json）
+# 1) Case 01 离线诊断
 pnpm pcb-eco diagnose --project benchmarks/cases/case-01-smt-basic-costdown/project --target smt-costdown
-# 2) 真机执行 L1 事务级改图 + 锁定区 0 漂移校验 + DRC/format validate 闭环验收（需嘉立创EDA专业版半离线模式运行）
-pnpm pcb-eco apply \
-  --project benchmarks/cases/case-01-smt-basic-costdown/project \
-  --out-project benchmarks/cases/case-01-smt-basic-costdown/output-costdown \
-  --target smt-costdown
+# 2) Case 01 真机 L1 事务改图
+pnpm pcb-eco apply --project benchmarks/cases/case-01-smt-basic-costdown/project --out-project /tmp/case01-out --target smt-costdown
+# 3) Case 02 真机 L2 非 Pin-to-Pin 跨型号电源改版（支持 --vendor openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral）
+pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --out-project /tmp/case02-out
+# 4) Case 04 异常：24V 耐压越限零改动拦截
+pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --override-vin 24
+# 5) Case 05 异常：PCB 空间干涉自动回滚
+pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --simulate-collision
 ```
 
 完整验收标准与实时进度请查看 [docs/ACCEPTANCE_MATRIX.md](./docs/ACCEPTANCE_MATRIX.md)。
