@@ -153,23 +153,48 @@ export interface EcoLockAudit {
   driftedPrimitives: string[];
 }
 
+export interface EcoAppliedChange {
+  designator: string;
+  fromLcscId?: string;
+  fromName: string;
+  toLcscId: string;
+  toName: string;
+  method: "source-replace" | "source-replace-fallback";
+  pcbPositionRestored: boolean;
+  driftMil: number;
+  rationale: string;
+}
+
 export interface EcoVerificationSummary {
+  schDrcBeforeCount: number;
+  schDrcAfterCount: number;
+  schDrcDelta: number;
   schDrcPassed: boolean;
+  pcbDrcBeforeCount: number;
+  pcbDrcAfterCount: number;
+  pcbDrcDelta: number;
   pcbDrcPassed: boolean;
   pcbDrcIncomplete: boolean;
   formatValidatePassed: boolean;
-  unroutedRatlines: number;
+  formatValidateErrors: number;
+  ratlinesBefore: number;
+  ratlinesAfter: number;
+  unroutedRatlinesDelta: number;
   lockAudit: EcoLockAudit;
 }
 
 export interface EcoTransactionReport {
   runId: string;
   projectPath: string;
+  outputProjectPath?: string;
   target: EcoVariantTarget;
   committed: boolean;
   rolledBack: boolean;
   rollbackReason?: string;
-  replacements: EcoReplacementItem[];
+  beforeSummary: BomDiagnosticSummary;
+  afterSummary?: BomDiagnosticSummary;
+  appliedChanges: EcoAppliedChange[];
+  guardedItems: BomDiagnosticItem[];
   verification?: EcoVerificationSummary;
   createdAt: string;
 }

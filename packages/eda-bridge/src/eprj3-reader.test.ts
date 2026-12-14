@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { diagnoseBom } from "@pcb-eco/core";
+import { auditLockedZoneDrift, diagnoseBom } from "@pcb-eco/core";
 import { describe, expect, it } from "vitest";
 import { enrichBomParts } from "./device-resolver.js";
 import { readEprj3Project } from "./eprj3-reader.js";
@@ -45,5 +45,28 @@ describe("eprj3-reader on real Case 01 fixture", () => {
     expect(c1?.reasons[0]).toContain("禁止耐压降级");
     expect(c4?.action).toBe("MANUAL_REVIEW");
     expect(c4?.reasons[0]).toContain("禁止耐压降级");
+  });
+
+  it("verifies persisted Case 01 output-costdown eprj3 converged to 18 Basic Parts with 0 locked-zone drift", () => {
+    const before = readEprj3Project(resolve(CASE_01_DIR, "project"));
+    const after = readEprj3Project(resolve(CASE_01_DIR, "output-costdown"));
+
+    expect(after.bomParts.length).toBe(22);
+    expect(after.pcbPlacements.length).toBe(22);
+
+    const afterDiag = diagnoseBom(after.bomParts, {
+      projectPath: after.projectDir,
+      target: "smt-costdown",
+      resolverMode: "offline-snapshot",
+    });
+    expect(afterDiag.summary.basicPartCount).toBe(18);
+    expect(afterDiag.summary.currentBasicRatePct).toBeCloseTo(81.8, 1);
+    expect(afterDiag.summary.uniqueExtendedSkus).toBe(3);
+
+    const lockedSet = new Set(["U1", "U2", "LED1", "C1", "C2", "C4"]);
+    const lockAudit = auditLockedZoneDrift(before.pcbPlacements, after.pcbPlacements, lockedSet);
+    expect(lockAudit.lockedCount).toBe(6);
+    expect(lockAudit.driftedCount).toBe(0);
+    expect(lockAudit.maxDriftMil).toBeLessThanOrEqual(1e-6);
   });
 });

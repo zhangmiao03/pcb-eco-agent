@@ -1,3 +1,4 @@
 export * from "./cli-client.js";
 export * from "./eprj3-reader.js";
 export * from "./device-resolver.js";
+export * from "./eco-executor.js";

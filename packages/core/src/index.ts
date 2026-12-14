@@ -3,3 +3,4 @@ export * from "./formula-engine.js";
 export * from "./spec-parser.js";
 export * from "./basic-catalog.js";
 export * from "./bom-diagnoser.js";
+export * from "./lock-audit.js";
