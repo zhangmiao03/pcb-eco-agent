@@ -132,11 +132,17 @@ describe("PcbEcoHarnessEngine lifecycle (Dual-Track: Deterministic + 10-Vendor R
       expect(done.usage?.totalTokens).toBe(700);
       expect(done.auditReceipt?.status).toBe("passed");
 
-      // Reload from disk in a fresh engine instance and verify session restored without losing history
+      // Reload from append-only JSONL tree store in a fresh engine instance
       const reloaded = new PcbEcoHarnessEngine({ persistPath: persistFile });
       const restored = reloaded.getConversation(conv.conversation_id);
       expect(restored?.conversation.messages.length).toBe(2);
       expect(restored?.runs[0].usage?.totalTokens).toBe(700);
+
+      // Pi-style tree session fork: branch into a new independent hardware variant exploration
+      const forked = reloaded.forkConversation(conv.conversation_id, "24V 工业加固分支");
+      expect(forked.parentConversationId).toBe(conv.conversation_id);
+      expect(forked.messages.length).toBe(2);
+      expect(forked.title).toBe("24V 工业加固分支");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

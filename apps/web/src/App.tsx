@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Cpu,
+  GitBranch,
   Globe,
   MessageSquare,
   PanelLeftClose,
@@ -243,6 +244,19 @@ export function App() {
       setSpecPath(boot.starters[0].specPath);
       setCaseHint(boot.starters[0].id);
     }
+  }
+
+  async function handleForkConversation() {
+    if (!activeConvId) return;
+    const resp = await fetch(`/api/v1/conversations/${encodeURIComponent(activeConvId)}/fork`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!resp.ok) return;
+    const data = (await resp.json()) as { conversation: ConversationSummary };
+    setActiveConvId(data.conversation.conversation_id);
+    await fetchConversationDetail(data.conversation.conversation_id, true);
   }
 
   function handleSelectStarter(s: StarterScenario) {
@@ -510,6 +524,15 @@ export function App() {
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  className="c-chip"
+                  onClick={() => void handleForkConversation()}
+                  title="Pi 树形会话分支：从当前状态派生独立分支探索另一套硬件变体方案"
+                >
+                  <GitBranch size={13} />
+                  派生分支
+                </button>
                 {artifacts.length > 0 && !docOpen && (
                   <button
                     type="button"

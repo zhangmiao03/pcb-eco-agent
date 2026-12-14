@@ -274,6 +274,14 @@ export interface HarnessRun {
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;
+    cachedPromptTokens?: number;
+  };
+  harnessTelemetry?: {
+    turns: number;
+    prunedToolMessages: number;
+    doomLoopInterventions: number;
+    steeringInjections: number;
+    cachedPromptTokens: number;
   };
   parsedIntent: {
     intent: string;
@@ -310,6 +318,8 @@ export interface ConversationSummary {
   projectPath: string;
   specPath?: string;
   caseHint?: string;
+  parentConversationId?: string;
+  forkedFromTitle?: string;
   createdAt: string;
   updatedAt: string;
   statusSummary: HarnessRunStatus | "idle";

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -7,6 +7,7 @@ import {
   checkVendorReadiness,
   DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
+  evaluateToolPermission,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
   FROZEN_HARNESS_MCP_TOOLS,
@@ -14,6 +15,7 @@ import {
   invokeVendorTurn,
   parseHardwarePromptIntent,
   planL2CrossModelEco,
+  runAgentLoop,
   sha256Hex,
   solveBasicPartFeedbackDivider,
   type ApprovalResolutionDecision,
@@ -48,11 +50,28 @@ import {
   readEprj3Project,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
+import { JsonlSessionStore } from "./session-store.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const DEFAULT_LCEDA_BIN =
   process.env.LCEDA_PRO_BIN || "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro";
-const DEFAULT_PERSIST_PATH = join(REPO_ROOT, ".pcb-eco-data", "sessions.json");
+const DEFAULT_PERSIST_PATH = join(REPO_ROOT, ".pcb-eco-data", "sessions.jsonl");
+
+/**
+ * 100% STATIC system prompt (zero dynamic paths or timestamps) to maximize KV Prefix Cache
+ * hit rates across DeepSeek (prompt_cache_hit_tokens), OpenAI, Anthropic, and Gemini.
+ * Dynamic project/spec/policy bindings are injected via `<workspace_context>` in the user turn.
+ */
+export const STATIC_HARDWARE_AGENT_SYSTEM_PROMPT = [
+  `你是「PCB ECO Agent」——面向嘉立创EDA专业版 (.eprj3) 的硬件供应链齐套、跨手册外围重算与多变体 ECO 重构工程师。`,
+  ``,
+  `工程铁律（严禁违背）：`,
+  `1. 任何 BOM 数量、立创料号、换料费、电阻分压值、电容耐压与芯片温区裕量，严禁凭记忆心算，必须调用已冻结的确定性工具获取实测结果后再回答。`,
+  `2. 涉及输出电压分压计算，必须调用 eco_solve_feedback_divider 或 eco_plan_and_apply_l2(dryRun=true) 获取理论误差 <1% 的立创基础库组合。`,
+  `3. 在 plan_approval 策略下，凡调用写操作工具（eco_apply_l1_costdown / eco_plan_and_apply_l2(dryRun=false) / eco_derive_variants），Harness 会自动拦截挂起并生成 ExecutionPlan/v1 审批卡等待用户批准。`,
+  `4. 若工具返回确定性安全门禁拦截（例如 Vin_max < 1.2 × circuitMaxVinV 或温区上限不足），必须明确解释越限依据与源工程 SHA-256 零改动，严禁继续调用写入工具。`,
+  `5. 最终回复使用清晰简洁的中文工程 Markdown，直接呈现量化结果、立创 C 编号与核对结论。`,
+].join("\n");
 
 export interface ConversationMessageRecord {
   message_id: string;
@@ -104,6 +123,13 @@ export interface HarnessRunRecord {
   finalAnswerMarkdown?: string;
   errorText?: string;
   usage?: UnifiedTurnUsage;
+  harnessTelemetry?: {
+    turns: number;
+    prunedToolMessages: number;
+    doomLoopInterventions: number;
+    steeringInjections: number;
+    cachedPromptTokens: number;
+  };
   timing: HarnessRunTiming;
   events: HarnessEventEnvelopeV1[];
   createdAt: string;
@@ -127,6 +153,11 @@ export interface ConversationRecord {
   projectPath: string;
   specPath?: string;
   caseHint?: string;
+  /** Pi-style session branching lineage */
+  parentConversationId?: string;
+  forkedFromTitle?: string;
+  /** OpenCode-style per-session granted write tool permissions */
+  allowedWriteTools?: string[];
   createdAt: string;
   updatedAt: string;
   statusSummary: HarnessRunStatus | "idle";
@@ -253,11 +284,14 @@ export class PcbEcoHarnessEngine {
   private runs = new Map<string, HarnessRunRecord>();
   private artifacts = new Map<string, HarnessArtifactV1>();
   private listeners = new Map<string, Set<(evt: HarnessEventEnvelopeV1) => void>>();
-  private readonly persistPath: string | null;
+  private steeringQueues = new Map<string, UnifiedChatMessage[]>();
+  private readonly sessionStore: JsonlSessionStore;
   private readonly turnInvoker: typeof invokeVendorTurn;
 
   constructor(options: HarnessEngineOptions = {}) {
-    this.persistPath = options.persistPath === undefined ? DEFAULT_PERSIST_PATH : options.persistPath;
+    const persistPath =
+      options.persistPath === undefined ? DEFAULT_PERSIST_PATH : options.persistPath;
+    this.sessionStore = new JsonlSessionStore(persistPath);
     this.turnInvoker = options.turnInvoker ?? invokeVendorTurn;
     const loaded = this.loadPersistedState();
     if (!loaded || this.conversations.size === 0) {
@@ -355,7 +389,70 @@ export class PcbEcoHarnessEngine {
       runIds: [],
     };
     this.conversations.set(conv.conversation_id, conv);
-    this.persistState();
+    this.sessionStore.append("conversation_upsert", conv.conversation_id, conv);
+    return conv;
+  }
+
+  /**
+   * Pi-style Tree Session Forking: branch an existing hardware ECO conversation
+   * to explore an alternative engineering variant (e.g. 12V costdown vs 24V industrial)
+   * without mutating the original conversation history.
+   */
+  public forkConversation(sourceConversationId: string, branchLabel?: string): ConversationRecord {
+    const src = this.conversations.get(sourceConversationId);
+    if (!src) {
+      throw new Error(`Source conversation not found: ${sourceConversationId}`);
+    }
+    const now = new Date().toISOString();
+    const forkedId = `conv_${randomUUID().slice(0, 10)}`;
+    const forked: ConversationRecord = {
+      conversation_id: forkedId,
+      title: branchLabel?.trim() || `${src.title}（分支）`,
+      projectPath: src.projectPath,
+      specPath: src.specPath,
+      caseHint: src.caseHint,
+      parentConversationId: src.conversation_id,
+      forkedFromTitle: src.title,
+      allowedWriteTools: [...(src.allowedWriteTools ?? [])],
+      createdAt: now,
+      updatedAt: now,
+      statusSummary: src.statusSummary,
+      messages: src.messages.map((m) => ({
+        ...m,
+        message_id: `msg_${randomUUID().slice(0, 10)}`,
+        conversation_id: forkedId,
+      })),
+      runIds: [...src.runIds],
+    };
+    this.conversations.set(forked.conversation_id, forked);
+    this.sessionStore.append("conversation_upsert", forked.conversation_id, forked);
+    return forked;
+  }
+
+  /**
+   * Pi-style Live Mid-Run Steering Queue: injects a new user constraint into a running
+   * LLM AgentLoop right after the current tool call finishes.
+   */
+  public steerRun(runId: string, instruction: string): { queued: boolean; queueDepth: number } {
+    const run = this.runs.get(runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    const queue = this.steeringQueues.get(runId) ?? [];
+    queue.push({ role: "user", content: `[实时纠偏指令] ${instruction.trim()}` });
+    this.steeringQueues.set(runId, queue);
+    return { queued: true, queueDepth: queue.length };
+  }
+
+  /**
+   * OpenCode-style Session Permission Grant ("Allow Always in Session").
+   */
+  public grantSessionToolPermission(conversationId: string, toolName: string): ConversationRecord {
+    const conv = this.conversations.get(conversationId);
+    if (!conv) throw new Error(`Conversation not found: ${conversationId}`);
+    const set = new Set(conv.allowedWriteTools ?? []);
+    set.add(toolName);
+    conv.allowedWriteTools = [...set];
+    conv.updatedAt = new Date().toISOString();
+    this.sessionStore.append("conversation_upsert", conv.conversation_id, conv);
     return conv;
   }
 
@@ -490,7 +587,7 @@ export class PcbEcoHarnessEngine {
   }
 
   // ===========================================================================
-  // Track 1: True Multi-Turn LLM ReAct Tool-Calling Harness Loop (All 10 Vendors)
+  // Track 1: Composable Pi + OpenCode + DeepSeek ReAct Tool-Calling Harness Loop
   // ===========================================================================
   private async executeLlmReactLoop(
     conv: ConversationRecord,
@@ -502,28 +599,27 @@ export class PcbEcoHarnessEngine {
   ): Promise<void> {
     const vendor = run.vendor as GlobalModelVendorId;
     let toolsElapsedMs = 0;
+    let steeringInjections = 0;
 
-    const systemPrompt = [
-      `你是「PCB ECO Agent」——面向嘉立创EDA专业版 (.eprj3) 的硬件供应链齐套与 ECO 重构工程师。`,
-      `当前绑定工程路径：${run.projectPath}`,
-      run.specPath ? `当前工程 L2 跨型号电源规格文件：${run.specPath}` : `当前工程未绑定单独 L2 规格文件（需要 L2 跨型号检查时仍可调用 eco_plan_and_apply_l2）`,
-      `当前执行策略：${run.executionPolicy}（在 plan_approval 策略下，凡调用写操作工具 eco_apply_l1_costdown / eco_plan_and_apply_l2(dryRun=false) / eco_derive_variants，Harness 会自动拦截并弹出 ExecutionPlan/v1 审批卡等待用户确认）。`,
-      ``,
-      `铁律（严禁违背）：`,
-      `1. 任何 BOM 数量、料号、换料费、电阻分压值、耐压裕量，严禁凭记忆心算，必须通过调用工具获取确定性结果后再回答。`,
-      `2. 涉及电压/温区/分压电阻计算，必须调用 eco_solve_feedback_divider 或 eco_plan_and_apply_l2(dryRun=true)。`,
-      `3. 若用户明确要求执行改图/降本替换/派生双变体，先完成只读预检确认无越限，再调用对应写入工具触发审批计划。`,
-      `4. 若工具返回电气越限拦截（如 18V < 24V × 1.2），必须明确说明拦截原因与源工程零改动，严禁继续调用写入工具。`,
-      `5. 最终回复使用清晰简洁的中文工程 Markdown，直接给出量化结论与依据。`,
-    ].join("\n");
-
-    const messages: UnifiedChatMessage[] = [{ role: "system", content: systemPrompt }];
-    // Include compact recent history from this conversation for true multi-turn context
+    // Static system prompt stays 100% byte-identical across turns for KV Prefix Caching!
+    const messages: UnifiedChatMessage[] = [
+      { role: "system", content: STATIC_HARDWARE_AGENT_SYSTEM_PROMPT },
+    ];
     const priorMsgs = conv.messages.slice(0, -1).slice(-6);
     for (const pm of priorMsgs) {
       messages.push({ role: pm.role, content: pm.content.slice(0, 1400) });
     }
-    messages.push({ role: "user", content: run.prompt });
+    // Dynamic workspace binding goes into the user turn (preserves static system KV cache)
+    const contextHeader = [
+      `<workspace_context>`,
+      `projectPath: ${run.projectPath}`,
+      `specPath: ${run.specPath ?? "none"}`,
+      `executionPolicy: ${run.executionPolicy}`,
+      `</workspace_context>`,
+      ``,
+      run.prompt,
+    ].join("\n");
+    messages.push({ role: "user", content: contextHeader });
 
     let latestDiag: BomDiagnosticReport | undefined;
     let latestL2Input: L2CrossModelInput | undefined;
@@ -532,162 +628,45 @@ export class PcbEcoHarnessEngine {
     let blockedByGuardrail = false;
     let guardrailViolations: string[] = [];
 
-    const maxTurns = 5;
-    for (let turn = 1; turn <= maxTurns; turn++) {
-      this.pushStage(
-        run,
-        `llm_turn_${turn}`,
-        `模型决策推理 · 第 ${turn} 轮 (${GLOBAL_MODEL_VENDORS[vendor].displayName})`,
-        `通过 ${GLOBAL_MODEL_VENDORS[vendor].protocol} 协议向 ${run.modelUsed} 请求工具规划`,
-        "running",
-      );
-
-      const llmResp = await this.turnInvoker({
-        vendor,
-        model: modelOverride,
-        apiKey: sessionApiKey,
-        baseUrl,
-        messages,
-        tools: HARNESS_REACT_TOOL_DEFINITIONS,
-        temperature: 0,
-      });
-
-      run.modelUsed = llmResp.modelUsed;
-      if (llmResp.usage) {
-        run.usage = {
-          promptTokens: (run.usage?.promptTokens ?? 0) + (llmResp.usage.promptTokens ?? 0),
-          completionTokens:
-            (run.usage?.completionTokens ?? 0) + (llmResp.usage.completionTokens ?? 0),
-          totalTokens: (run.usage?.totalTokens ?? 0) + (llmResp.usage.totalTokens ?? 0),
-        };
-      }
-
-      if (llmResp.reasoningText) {
-        this.pushThought(run, llmResp.reasoningText.slice(0, 500));
-      } else if (llmResp.assistantText && llmResp.toolCalls.length > 0) {
-        this.pushThought(run, llmResp.assistantText.slice(0, 400));
-      }
-
-      this.pushStage(
-        run,
-        `llm_turn_${turn}`,
-        `模型决策推理 · 第 ${turn} 轮 (${GLOBAL_MODEL_VENDORS[vendor].displayName})`,
-        llmResp.toolCalls.length > 0
-          ? `模型选择调用 ${llmResp.toolCalls.map((c) => c.name).join(", ")}`
-          : `模型汇总工具结果并输出最终工程结论`,
-        "completed",
-      );
-
-      messages.push({
-        role: "assistant",
-        content: llmResp.assistantText,
-        toolCalls: llmResp.toolCalls.length > 0 ? llmResp.toolCalls : undefined,
-      });
-
-      // No more tool calls -> Finalize with SHA-256 HardwareAudit/v1!
-      if (llmResp.toolCalls.length === 0) {
-        const finalText = llmResp.assistantText.trim() || "已完成工程核查，详情见右侧产物面板。";
-        const sourceHash = existsSync(run.projectPath)
-          ? hashDirectoryDigest(run.projectPath)
-          : sha256Hex(finalText);
-        const tw = existsSync(run.projectPath)
-          ? verifyThreeWayConsistency(run.projectPath)
-          : undefined;
-
-        const audit: HardwareAuditReceiptV1 = blockedByGuardrail
-          ? {
-              contract: "HardwareAudit/v1",
-              status: "blocked",
-              summaryTitle: "安全门禁已精准拒改 · 源工程零破坏",
-              boundProjectSha256: sourceHash,
-              checks: [
-                {
-                  id: "guardrail_block",
-                  title: "确定性电气/温区硬门禁拦截",
-                  status: "failed",
-                  scope: ["确定性安全校验内核（优先于大模型输出）"],
-                  findings: guardrailViolations,
-                },
-                {
-                  id: "source_zero_mutation",
-                  title: "源 .eprj3 零篡改 SHA-256 核对",
-                  status: "passed",
-                  scope: [run.projectPath],
-                  findings: [`全部源文件未写入 (${sourceHash.slice(0, 16)}…)`],
-                },
-              ],
-            }
-          : {
-              contract: "HardwareAudit/v1",
-              status: "passed",
-              summaryTitle: `交付核对完成 · ${run.modelUsed} + 确定性工具内核验证通过`,
-              boundProjectSha256: sourceHash,
-              checks: [
-                {
-                  id: "tool_grounded",
-                  title: "工具证据绑定核对",
-                  status: "passed",
-                  scope: [`调用 ${run.tools.length} 项冻结 MCP 工具`],
-                  findings: [
-                    `所有数据均由确定性公式/解析工具回传（共消耗 ${run.usage?.totalTokens ?? "—"} tokens）`,
-                  ],
-                },
-                ...(tw
-                  ? [
-                      {
-                        id: "three_way_ro",
-                        title: "源工程三端一致性 (SCH=PCB=BOM)",
-                        status: (tw.consistent ? "passed" : "failed") as "passed" | "failed",
-                        scope: [run.projectPath],
-                        findings: [`SCH=${tw.schCount}, PCB=${tw.pcbCount}, BOM=${tw.bomCount}`],
-                      },
-                    ]
-                  : []),
-              ],
-            };
-
-        this.completeRunWithAudit(conv, run, finalText, audit, startedEpoch, toolsElapsedMs);
-        return;
-      }
-
-      // Execute each requested tool call under strict frozen tools_allow + approval middleware
-      for (const tc of llmResp.toolCalls) {
-        if (!run.frozenMcpTools.includes(tc.name)) {
-          messages.push({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
-            content: JSON.stringify({
-              ok: false,
-              error: `Tool '${tc.name}' is not in frozen tools_allow contract (fail-closed).`,
-            }),
-          });
-          continue;
+    const loopResult = await runAgentLoop({
+      messages,
+      tools: HARNESS_REACT_TOOL_DEFINITIONS,
+      maxTurns: 6,
+      maxToolOutputChars: 6000,
+      doomLoopThreshold: 3,
+      invokeModel: (preparedMessages, tools) =>
+        this.turnInvoker({
+          vendor,
+          model: modelOverride,
+          apiKey: sessionApiKey,
+          baseUrl,
+          messages: preparedMessages,
+          tools,
+          temperature: 0,
+        }),
+      getSteeringMessages: () => {
+        const queued = this.steeringQueues.get(run.run_id);
+        if (!queued || queued.length === 0) return [];
+        this.steeringQueues.delete(run.run_id);
+        steeringInjections += queued.length;
+        return queued;
+      },
+      beforeToolCall: async (call) => {
+        // OpenCode Permission Rules Engine + Frozen tools_allow Contract
+        const perm = evaluateToolPermission({
+          toolName: call.name,
+          args: call.arguments,
+          frozenToolsAllow: run.frozenMcpTools,
+          executionPolicy: run.executionPolicy,
+          sessionAllowedWriteTools: new Set(conv.allowedWriteTools ?? []),
+        });
+        if (perm.decision === "deny") {
+          return { action: "deny", reason: perm.reason };
         }
-
-        // Write-tool interception: pause for ExecutionPlan/v1 approval!
-        const isWriteL1 = tc.name === "eco_apply_l1_costdown";
-        const isWriteDerive = tc.name === "eco_derive_variants";
-        const isWriteL2 = tc.name === "eco_plan_and_apply_l2" && tc.arguments.dryRun === false;
-
-        if (isWriteL1 || isWriteDerive || isWriteL2) {
-          if (run.executionPolicy === "read_only") {
-            messages.push({
-              role: "tool",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: JSON.stringify({
-                ok: false,
-                blocked: true,
-                reason: "当前会话处于「仅只读诊断」策略，已拦截写入工具调用。",
-              }),
-            });
-            continue;
-          }
-
-          // Prepare ExecutionPlan/v1 and pause (or execute if auto_execute)
-          if (isWriteL2) {
-            const loaded = this.loadL2SpecWithOverrides(run, tc.arguments);
+        if (perm.isWriteOperation) {
+          // Always run deterministic pre-write electrical safety gate BEFORE building approval plan!
+          if (call.name === "eco_plan_and_apply_l2") {
+            const loaded = this.loadL2SpecWithOverrides(run, call.arguments);
             latestL2Input = loaded.l2Input;
             latestL2Locked = loaded.locked;
             const checkPlan = await planL2CrossModelEco(latestL2Input);
@@ -695,32 +674,24 @@ export class PcbEcoHarnessEngine {
             if (!checkPlan.approved) {
               blockedByGuardrail = true;
               guardrailViolations = checkPlan.safetyViolations;
-              messages.push({
-                role: "tool",
-                toolCallId: tc.id,
-                toolName: tc.name,
-                content: JSON.stringify({
-                  ok: false,
-                  approved: false,
-                  blockedByHardGuardrail: true,
-                  safetyViolations: checkPlan.safetyViolations,
-                }),
-              });
-              continue;
+              return {
+                action: "deny",
+                reason: `确定性安全门禁硬拦截：${checkPlan.safetyViolations.join("；")}`,
+              };
             }
             run.parsedIntent.intent = "l2_cross_model_buck";
-            if (Boolean(tc.arguments.simulateCollision)) {
+            if (Boolean(call.arguments.simulateCollision)) {
               run.parsedIntent.simulateCollision = true;
             }
-          } else if (isWriteDerive) {
+          } else if (call.name === "eco_derive_variants") {
             const loaded = this.loadL2SpecWithOverrides(run, {});
             latestL2Input = loaded.l2Input;
             latestL2Locked = loaded.locked;
             run.parsedIntent.intent = "derive_multi_variant";
-          } else {
+          } else if (call.name === "eco_apply_l1_costdown") {
             run.parsedIntent.intent = "apply_l1_costdown";
-            if (typeof tc.arguments.target === "string") {
-              run.parsedIntent.targetProfile = tc.arguments.target as EcoVariantTarget;
+            if (typeof call.arguments.target === "string") {
+              run.parsedIntent.targetProfile = call.arguments.target as EcoVariantTarget;
             }
             if (!latestDiag) {
               latestDiag = await this.runDiagnoseInternal(
@@ -731,27 +702,22 @@ export class PcbEcoHarnessEngine {
             }
           }
 
-          run._resumeContext = {
-            startedEpoch,
-            toolsElapsedMs,
-            sessionApiKey,
-            baseUrl,
-            diagReport: latestDiag,
-            l2Input: latestL2Input,
-            l2Locked: latestL2Locked,
-            l2Plan: latestL2Plan,
-          };
-
-          const plan = this.buildExecutionPlan(run, latestDiag, latestL2Input, latestL2Locked, latestL2Plan);
-          if (run.executionPolicy === "plan_approval") {
-            this.pauseForApproval(conv, run, plan);
-            return;
+          const plan = this.buildExecutionPlan(
+            run,
+            latestDiag,
+            latestL2Input,
+            latestL2Locked,
+            latestL2Plan,
+          );
+          if (perm.decision === "ask") {
+            return { action: "pause_approval", payload: plan };
           }
-          await this.executeApprovedPhase(conv, run, "approve_verified_artifact");
-          return;
+          // auto_execute or session-granted write permission
+          return { action: "pause_approval", payload: { autoExecutePlan: plan } };
         }
-
-        // Execute Read-Only / Analytical MCP Tool inside the ReAct loop
+        return { action: "allow" };
+      },
+      executeTool: async (tc) => {
         if (tc.name === "eco_diagnose_eprj3") {
           const target = (
             typeof tc.arguments.target === "string" ? tc.arguments.target : "smt-costdown"
@@ -796,10 +762,8 @@ export class PcbEcoHarnessEngine {
             summary: `${report.summary.totalBomParts} 颗器件 · 可收敛 ${report.summary.l1ConvergeableParts} 颗 · 省 ¥${report.summary.estimatedFeederFeeSavedCny}`,
             payload: report,
           });
-          messages.push({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
+          return {
+            ok: true,
             content: JSON.stringify({
               summary: report.summary,
               items: report.items.map((i) => ({
@@ -815,8 +779,7 @@ export class PcbEcoHarnessEngine {
                 marginViolations: i.marginViolations,
               })),
             }),
-          });
-          continue;
+          };
         }
 
         if (tc.name === "eco_solve_feedback_divider") {
@@ -845,23 +808,15 @@ export class PcbEcoHarnessEngine {
                 };
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
-                return {
-                  ok: false,
-                  status: "blocked",
-                  data: { error: msg },
-                  message: msg,
-                };
+                return { ok: false, status: "blocked", data: { error: msg }, message: msg };
               }
             },
           );
           toolsElapsedMs += trace.elapsedMs ?? 0;
-          messages.push({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
+          return {
+            ok: Boolean(trace.result?.ok),
             content: JSON.stringify(trace.result?.data),
-          });
-          continue;
+          };
         }
 
         if (tc.name === "eco_plan_and_apply_l2") {
@@ -919,13 +874,7 @@ export class PcbEcoHarnessEngine {
               : `门禁硬拦截 · ${plan.safetyViolations[0] ?? "参数越限"}`,
             payload: { input: latestL2Input, plan },
           });
-          messages.push({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
-            content: JSON.stringify(plan),
-          });
-          continue;
+          return { ok: plan.approved, content: JSON.stringify(plan) };
         }
 
         if (tc.name === "eco_verify_three_way") {
@@ -946,17 +895,150 @@ export class PcbEcoHarnessEngine {
             },
           );
           toolsElapsedMs += trace.elapsedMs ?? 0;
-          messages.push({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
+          return {
+            ok: Boolean(trace.result?.ok),
             content: JSON.stringify(trace.result?.data),
-          });
+          };
         }
+
+        return { ok: false, content: JSON.stringify({ error: `Unsupported tool: ${tc.name}` }) };
+      },
+      onEvent: (ev) => {
+        if (ev.type === "turn_start") {
+          this.pushStage(
+            run,
+            `llm_turn_${ev.turn}`,
+            `模型决策推理 · 第 ${ev.turn} 轮 (${GLOBAL_MODEL_VENDORS[vendor].displayName})`,
+            `协议 ${GLOBAL_MODEL_VENDORS[vendor].protocol}${ev.prunedToolMessages > 0 ? ` · 上下文裁剪 ${ev.prunedToolMessages} 条旧输出` : ""}`,
+            "running",
+          );
+        } else if (ev.type === "llm_response") {
+          run.modelUsed = ev.modelUsed;
+          if (ev.reasoningText) {
+            this.pushThought(run, ev.reasoningText.slice(0, 500));
+          } else if (ev.assistantText && ev.toolCallNames.length > 0) {
+            this.pushThought(run, ev.assistantText.slice(0, 400));
+          }
+          const cacheHitNote =
+            ev.usage?.cachedPromptTokens && ev.usage.promptTokens
+              ? ` · KV 缓存命中 ${Math.round((ev.usage.cachedPromptTokens / ev.usage.promptTokens) * 100)}%`
+              : "";
+          this.pushStage(
+            run,
+            `llm_turn_${ev.turn}`,
+            `模型决策推理 · 第 ${ev.turn} 轮 (${GLOBAL_MODEL_VENDORS[vendor].displayName})`,
+            (ev.toolCallNames.length > 0
+              ? `自主调用 ${ev.toolCallNames.join(", ")}`
+              : `汇总工具结果并输出最终工程结论`) + cacheHitNote,
+            "completed",
+          );
+        } else if (ev.type === "doom_loop_detected") {
+          this.pushThought(
+            run,
+            `[OpenCode 死循环保护] 检测到重复调用 (${ev.signature}) 第 ${ev.count} 次，已自动注入纠偏。`,
+          );
+        } else if (ev.type === "steering_injected") {
+          this.pushThought(run, `[Pi 实时纠偏] 已在工具间隔注入 ${ev.count} 条最新用户约束。`);
+        }
+      },
+    });
+
+    run.modelUsed = loopResult.modelUsed;
+    run.usage = loopResult.usage;
+    run.harnessTelemetry = {
+      turns: loopResult.turns,
+      prunedToolMessages: loopResult.prunedToolMessages,
+      doomLoopInterventions: loopResult.doomLoopInterventions,
+      steeringInjections,
+      cachedPromptTokens: loopResult.usage.cachedPromptTokens ?? 0,
+    };
+
+    if (loopResult.status === "paused_for_approval") {
+      run._resumeContext = {
+        startedEpoch,
+        toolsElapsedMs,
+        sessionApiKey,
+        baseUrl,
+        diagReport: latestDiag,
+        l2Input: latestL2Input,
+        l2Locked: latestL2Locked,
+        l2Plan: latestL2Plan,
+      };
+      const payload = loopResult.pausedApprovalPayload as
+        | HarnessExecutionPlanV1
+        | { autoExecutePlan: HarnessExecutionPlanV1 };
+      if ("autoExecutePlan" in payload) {
+        await this.executeApprovedPhase(conv, run, "approve_verified_artifact");
+        return;
       }
+      this.pauseForApproval(conv, run, payload);
+      return;
     }
 
-    throw new Error("ReAct loop reached maximum tool turns without finalizing.");
+    const finalText = loopResult.finalText || "已完成工程核查，详情见右侧产物面板。";
+    const sourceHash = existsSync(run.projectPath)
+      ? hashDirectoryDigest(run.projectPath)
+      : sha256Hex(finalText);
+    const tw = existsSync(run.projectPath) ? verifyThreeWayConsistency(run.projectPath) : undefined;
+
+    const cachePct =
+      loopResult.usage.promptTokens && loopResult.usage.cachedPromptTokens
+        ? Math.round((loopResult.usage.cachedPromptTokens / loopResult.usage.promptTokens) * 100)
+        : 0;
+
+    const audit: HardwareAuditReceiptV1 = blockedByGuardrail
+      ? {
+          contract: "HardwareAudit/v1",
+          status: "blocked",
+          summaryTitle: "安全门禁已精准拒改 · 源工程零破坏",
+          boundProjectSha256: sourceHash,
+          checks: [
+            {
+              id: "guardrail_block",
+              title: "确定性电气/温区硬门禁拦截",
+              status: "failed",
+              scope: ["确定性安全校验内核（优先于大模型输出）"],
+              findings: guardrailViolations,
+            },
+            {
+              id: "source_zero_mutation",
+              title: "源 .eprj3 零篡改 SHA-256 核对",
+              status: "passed",
+              scope: [run.projectPath],
+              findings: [`全部源文件未写入 (${sourceHash.slice(0, 16)}…)`],
+            },
+          ],
+        }
+      : {
+          contract: "HardwareAudit/v1",
+          status: "passed",
+          summaryTitle: `交付核对完成 · ${run.modelUsed} + 确定性工具内核验证通过`,
+          boundProjectSha256: sourceHash,
+          checks: [
+            {
+              id: "tool_grounded",
+              title: "AgentLoop 工具证据与防死循环核对",
+              status: "passed",
+              scope: [`ReAct ${loopResult.turns} 轮`, `冻结 MCP 工具调用 ${run.tools.length} 次`],
+              findings: [
+                `总消耗 ${loopResult.usage.totalTokens ?? 0} tokens${cachePct > 0 ? `（KV 缓存命中 ${cachePct}%）` : ""}，死循环干预 ${loopResult.doomLoopInterventions} 次`,
+              ],
+            },
+            ...(tw
+              ? [
+                  {
+                    id: "three_way_ro",
+                    title: "源工程三端一致性 (SCH=PCB=BOM)",
+                    status: (tw.consistent ? "passed" : "failed") as "passed" | "failed",
+                    scope: [run.projectPath],
+                    findings: [`SCH=${tw.schCount}, PCB=${tw.pcbCount}, BOM=${tw.bomCount}`],
+                  },
+                ]
+              : []),
+          ],
+        };
+
+    this.completeRunWithAudit(conv, run, finalText, audit, startedEpoch, toolsElapsedMs);
   }
 
   // ===========================================================================
@@ -2409,38 +2491,41 @@ export class PcbEcoHarnessEngine {
     return publicRun;
   }
 
-  private persistState(): void {
-    if (!this.persistPath) return;
-    try {
-      mkdirSync(dirname(this.persistPath), { recursive: true });
-      const snapshot = {
-        version: 1,
-        savedAt: new Date().toISOString(),
-        conversations: [...this.conversations.values()].slice(-30),
-        runs: [...this.runs.values()].slice(-80).map((r) => this.serializeRun(r)),
-        artifacts: [...this.artifacts.values()].slice(-160),
-      };
-      writeFileSync(this.persistPath, JSON.stringify(snapshot, null, 2), "utf8");
-    } catch {
-      // Non-fatal persistence failure
+  private persistState(targetConv?: ConversationRecord, targetRun?: HarnessRunRecord): void {
+    if (targetConv) {
+      this.sessionStore.append("conversation_upsert", targetConv.conversation_id, targetConv);
+    } else {
+      for (const c of this.conversations.values()) {
+        this.sessionStore.append("conversation_upsert", c.conversation_id, c);
+      }
+    }
+    if (targetRun) {
+      this.sessionStore.append("run_upsert", targetRun.run_id, this.serializeRun(targetRun));
+      for (const aid of targetRun.artifactIds) {
+        const art = this.artifacts.get(aid);
+        if (art) this.sessionStore.append("artifact_upsert", art.artifact_id, art);
+      }
+    } else {
+      for (const r of this.runs.values()) {
+        this.sessionStore.append("run_upsert", r.run_id, this.serializeRun(r));
+      }
+      for (const a of this.artifacts.values()) {
+        this.sessionStore.append("artifact_upsert", a.artifact_id, a);
+      }
     }
   }
 
   private loadPersistedState(): boolean {
-    if (!this.persistPath || !existsSync(this.persistPath)) return false;
-    try {
-      const raw = JSON.parse(readFileSync(this.persistPath, "utf8")) as {
-        conversations?: ConversationRecord[];
-        runs?: HarnessRunRecord[];
-        artifacts?: HarnessArtifactV1[];
-      };
-      for (const c of raw.conversations ?? []) this.conversations.set(c.conversation_id, c);
-      for (const r of raw.runs ?? []) this.runs.set(r.run_id, r);
-      for (const a of raw.artifacts ?? []) this.artifacts.set(a.artifact_id, a);
-      return this.conversations.size > 0;
-    } catch {
-      return false;
-    }
+    const replayed = this.sessionStore.replay<
+      ConversationRecord,
+      HarnessRunRecord,
+      HarnessArtifactV1
+    >();
+    if (replayed.entryCount === 0) return false;
+    for (const [k, v] of replayed.conversations) this.conversations.set(k, v);
+    for (const [k, v] of replayed.runs) this.runs.set(k, v);
+    for (const [k, v] of replayed.artifacts) this.artifacts.set(k, v);
+    return this.conversations.size > 0;
   }
 
   private seedShowcaseConversation(): void {

@@ -513,6 +513,33 @@ export async function startWorkbenchServer(options: {
         return;
       }
 
+      const convForkMatch = pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/fork$/);
+      if (method === "POST" && convForkMatch) {
+        const body = await readJsonBody(req);
+        const forked = harness.forkConversation(
+          decodeURIComponent(convForkMatch[1]),
+          typeof body.branchLabel === "string" ? body.branchLabel : undefined,
+        );
+        sendJson(res, 201, { conversation: forked });
+        return;
+      }
+
+      const convPermMatch = pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/permissions$/);
+      if (method === "POST" && convPermMatch) {
+        const body = await readJsonBody(req);
+        const toolName = String(body.toolName ?? "").trim();
+        if (!toolName) {
+          sendJson(res, 400, { error: "Missing toolName" });
+          return;
+        }
+        const updated = harness.grantSessionToolPermission(
+          decodeURIComponent(convPermMatch[1]),
+          toolName,
+        );
+        sendJson(res, 200, { conversation: updated });
+        return;
+      }
+
       const convMsgMatch = pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/messages$/);
       if (method === "POST" && convMsgMatch) {
         const body = await readJsonBody(req);
@@ -610,6 +637,19 @@ export async function startWorkbenchServer(options: {
           decision,
         });
         sendJson(res, 200, { run: updated });
+        return;
+      }
+
+      const runSteerMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/steer$/);
+      if (method === "POST" && runSteerMatch) {
+        const body = await readJsonBody(req);
+        const instruction = String(body.instruction ?? "").trim();
+        if (!instruction) {
+          sendJson(res, 400, { error: "Missing instruction" });
+          return;
+        }
+        const queued = harness.steerRun(decodeURIComponent(runSteerMatch[1]), instruction);
+        sendJson(res, 200, queued);
         return;
       }
 

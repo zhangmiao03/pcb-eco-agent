@@ -112,3 +112,8 @@ Web 工作台采用三栏式 **Agent Harness 交付架构**（左侧可折叠任
    - 涉及 `.eprj3` 改图的高风险操作默认生成含红绿 Diff 预览与锁定区清单的 `ExecutionPlan/v1`，发出 `approval.required` 事件并暂停；用户批准后通过 `POST /api/v1/runs/:id/resume` 恢复同一 `Run`。
 4. **`HardwareAudit/v1` SHA-256 绑定独立交付核对**：
    - 不以「模型输出了文本」当作完成。所有交付必须经过绑定当前 `.eprj3` 目录 SHA-256 指纹的独立核对器，逐项检验三端一致性（`SCH=PCB=BOM`）、锁定区 `0 mil` 漂移、反馈分压误差 `<1%` 以及异常拒改/回滚时的源工程零篡改。
+5. **吸收 OpenCode / Pi (`pi-agent-core`) / DeepSeek 开源工程最佳实践的 Harness v2 内核**（`packages/core/src/{agent-loop.ts, harness-guards.ts, llm-tool-adapter.ts}`、`packages/cli/src/session-store.ts`）：
+   - **可组合 `runAgentLoop` 钩子内核（借鉴 Pi）**：将 ReAct 主循环抽离至 `@pcb-eco/core`，通过 `transformContext` / `beforeToolCall` / `afterToolCall` / `getSteeringMessages` 解耦权限、审批挂起与运行中实时纠偏（`POST /api/v1/runs/:id/steer`）；
+   - **追加式 JSONL 树形会话与分支派生（借鉴 Pi）**：持久化至 `.pcb-eco-data/sessions.jsonl`（带 `entry_id / parent_id` 血缘），支持一键 `POST /api/v1/conversations/:id/fork` 派生独立硬件变体探索分支；
+   - **死循环保护、上下文裁剪与权限规则引擎（借鉴 OpenCode）**：`DoomLoopDetector` 拦截重复相同工具调用、`truncateToolOutput` + `pruneContextMessages` 防止小上下文模型（如 8k）爆窗、`evaluateToolPermission` 区分只读放行 / 写入审批 / 会话级授权；
+   - **思维链连续性、KV 前缀缓存优化与有界重试（借鉴 DeepSeek + Anthropic）**：保持 `system` 提示词 100% 静态并按字典序稳定排列工具 Schema（实测 DeepSeek 多轮分支对话 KV 缓存命中达 **71%**），在同轮多工具推理中保留 `reasoning_content` 并在跨轮自动剥离，为 Anthropic 注入 `cache_control: ephemeral`，仅对无副作用的只读 LLM 请求执行 429/5xx 指数退避重试。

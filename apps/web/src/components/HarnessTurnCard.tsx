@@ -334,7 +334,18 @@ export function HarnessTurnCard({
           {run.usage?.totalTokens ? (
             <>
               <span>·</span>
-              <span>{run.usage.totalTokens} tokens</span>
+              <span>
+                {run.usage.totalTokens} tokens
+                {run.usage.cachedPromptTokens && run.usage.promptTokens
+                  ? ` (KV缓存 ${Math.round((run.usage.cachedPromptTokens / run.usage.promptTokens) * 100)}%)`
+                  : ""}
+              </span>
+            </>
+          ) : null}
+          {run.harnessTelemetry?.turns ? (
+            <>
+              <span>·</span>
+              <span>ReAct {run.harnessTelemetry.turns} 轮</span>
             </>
           ) : null}
         </div>

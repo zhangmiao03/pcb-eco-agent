@@ -24,18 +24,28 @@ export interface UnifiedToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /** Populated if the model emitted malformed JSON so AgentLoop can feed a self-correction error back */
+  parseError?: string;
 }
 
 export type UnifiedChatMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: string }
-  | { role: "assistant"; content: string; toolCalls?: UnifiedToolCall[] }
+  | {
+      role: "assistant";
+      content: string;
+      /** DeepSeek R1/V3.2 thinking continuity within an active multi-tool turn */
+      reasoningContent?: string;
+      toolCalls?: UnifiedToolCall[];
+    }
   | { role: "tool"; toolCallId: string; toolName: string; content: string };
 
 export interface UnifiedTurnUsage {
   promptTokens?: number;
   completionTokens?: number;
   totalTokens?: number;
+  /** Unified KV Prefix Cache hit telemetry across DeepSeek, OpenAI, Anthropic, and Gemini */
+  cachedPromptTokens?: number;
 }
 
 export interface UnifiedTurnResponse {
@@ -59,25 +69,34 @@ export interface InvokeVendorTurnParams {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Max bounded retries on transient HTTP 429/5xx/network errors (default: 2) */
+  maxRetries?: number;
 }
 
-function safeParseArgs(raw: unknown): Record<string, unknown> {
+function safeParseArgs(raw: unknown): { args: Record<string, unknown>; parseError?: string } {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
+    return { args: raw as Record<string, unknown> };
   }
   if (typeof raw === "string") {
     const trimmed = raw.trim();
-    if (!trimmed) return {};
+    if (!trimmed) return { args: {} };
     try {
       const parsed = JSON.parse(trimmed);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : { raw: parsed };
-    } catch {
-      return { raw: trimmed };
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { args: parsed as Record<string, unknown> };
+      }
+      return {
+        args: { raw: parsed },
+        parseError: `Tool arguments JSON must be an object, received ${typeof parsed}`,
+      };
+    } catch (err) {
+      return {
+        args: {},
+        parseError: `Malformed JSON arguments: ${err instanceof Error ? err.message : String(err)} (raw=${trimmed.slice(0, 120)})`,
+      };
     }
   }
-  return {};
+  return { args: {} };
 }
 
 function safeJsonObjectForGemini(raw: string): Record<string, unknown> {
@@ -92,6 +111,27 @@ function safeJsonObjectForGemini(raw: string): Record<string, unknown> {
   }
 }
 
+/**
+ * Deterministically sort tool definitions by name to maximize KV Prefix Cache hit rates
+ * across DeepSeek, OpenAI, Anthropic, and Gemini.
+ */
+function sortToolsDeterministically(tools?: UnifiedToolDefinition[]): UnifiedToolDefinition[] {
+  if (!tools || tools.length === 0) return [];
+  return [...tools].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Find the index of the latest `user` message. Per DeepSeek Thinking-in-Tool-Use best practice,
+ * `reasoning_content` MUST be preserved on assistant messages AFTER the latest user turn (within
+ * the active tool-calling loop), and stripped on assistant messages from earlier turns.
+ */
+function lastUserMessageIndex(messages: UnifiedChatMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") return i;
+  }
+  return -1;
+}
+
 // =============================================================================
 // Protocol 1: OpenAI-Compatible Chat Completions + Tools
 // Covers 8 vendors: OpenAI, DeepSeek, Qwen, GLM, Kimi, MiniMax, Doubao, Mistral
@@ -103,7 +143,8 @@ export function buildOpenAiCompatiblePayload(params: {
   temperature?: number;
   maxTokens?: number;
 }): Record<string, unknown> {
-  const wireMessages = params.messages.map((m) => {
+  const lastUserIdx = lastUserMessageIndex(params.messages);
+  const wireMessages = params.messages.map((m, idx) => {
     if (m.role === "system" || m.role === "user") {
       return { role: m.role, content: m.content };
     }
@@ -112,6 +153,10 @@ export function buildOpenAiCompatiblePayload(params: {
         role: "assistant",
         content: m.content || (m.toolCalls?.length ? null : ""),
       };
+      // DeepSeek R1/V3.2 thinking-in-tool-use continuity: preserve reasoning_content in active turn
+      if (m.reasoningContent && idx > lastUserIdx) {
+        out.reasoning_content = m.reasoningContent;
+      }
       if (m.toolCalls && m.toolCalls.length > 0) {
         out.tool_calls = m.toolCalls.map((tc) => ({
           id: tc.id,
@@ -137,12 +182,13 @@ export function buildOpenAiCompatiblePayload(params: {
     max_tokens: params.maxTokens ?? 2048,
   };
 
-  if (!/^o[134]/i.test(params.model)) {
+  if (!/^(?:o[134]|deepseek-reasoner)/i.test(params.model)) {
     payload.temperature = params.temperature ?? 0;
   }
 
-  if (params.tools && params.tools.length > 0) {
-    payload.tools = params.tools.map((t) => ({
+  const sortedTools = sortToolsDeterministically(params.tools);
+  if (sortedTools.length > 0) {
+    payload.tools = sortedTools.map((t) => ({
       type: "function",
       function: {
         name: t.name,
@@ -168,10 +214,12 @@ export function parseOpenAiCompatibleResponse(
 
   const toolCalls: UnifiedToolCall[] = rawToolCalls.map((tc, idx) => {
     const fn = (tc.function as Record<string, unknown> | undefined) ?? {};
+    const parsed = safeParseArgs(fn.arguments);
     return {
       id: typeof tc.id === "string" && tc.id ? tc.id : `tc_${idx + 1}`,
       name: String(fn.name ?? ""),
-      arguments: safeParseArgs(fn.arguments),
+      arguments: parsed.args,
+      parseError: parsed.parseError,
     };
   });
 
@@ -185,7 +233,23 @@ export function parseOpenAiCompatibleResponse(
           ? "length"
           : "unknown";
 
-  const usageRaw = raw.usage as Record<string, number> | undefined;
+  const usageRaw = raw.usage as
+    | (Record<string, unknown> & {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+        prompt_cache_hit_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      })
+    | undefined;
+
+  const cachedPromptTokens =
+    typeof usageRaw?.prompt_cache_hit_tokens === "number"
+      ? usageRaw.prompt_cache_hit_tokens
+      : typeof usageRaw?.prompt_tokens_details?.cached_tokens === "number"
+        ? usageRaw.prompt_tokens_details.cached_tokens
+        : undefined;
+
   return {
     vendor,
     modelUsed: typeof raw.model === "string" && raw.model ? raw.model : modelUsed,
@@ -199,13 +263,14 @@ export function parseOpenAiCompatibleResponse(
           promptTokens: usageRaw.prompt_tokens,
           completionTokens: usageRaw.completion_tokens,
           totalTokens: usageRaw.total_tokens,
+          cachedPromptTokens,
         }
       : undefined,
   };
 }
 
 // =============================================================================
-// Protocol 2: Anthropic Messages API + Tool Use
+// Protocol 2: Anthropic Messages API + Tool Use + Ephemeral Prompt Cache Control
 // =============================================================================
 export function buildAnthropicPayload(params: {
   model: string;
@@ -268,13 +333,22 @@ export function buildAnthropicPayload(params: {
     messages: wireMessages,
   };
   if (systemParts.length > 0) {
-    payload.system = systemParts.join("\n\n");
+    // Enable Anthropic KV Prefix Caching on the static system prompt
+    payload.system = [
+      {
+        type: "text",
+        text: systemParts.join("\n\n"),
+        cache_control: { type: "ephemeral" },
+      },
+    ];
   }
-  if (params.tools && params.tools.length > 0) {
-    payload.tools = params.tools.map((t) => ({
+  const sortedTools = sortToolsDeterministically(params.tools);
+  if (sortedTools.length > 0) {
+    payload.tools = sortedTools.map((t, idx) => ({
       name: t.name,
       description: t.description,
       input_schema: t.parameters,
+      ...(idx === sortedTools.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
     }));
   }
   return payload;
@@ -287,16 +361,21 @@ export function parseAnthropicResponse(
 ): UnifiedTurnResponse {
   const blocks = (raw.content as Array<Record<string, unknown>> | undefined) ?? [];
   const textParts: string[] = [];
+  const reasoningParts: string[] = [];
   const toolCalls: UnifiedToolCall[] = [];
 
   for (const b of blocks) {
     if (b.type === "text" && typeof b.text === "string") {
       textParts.push(b.text);
+    } else if (b.type === "thinking" && typeof b.thinking === "string") {
+      reasoningParts.push(b.thinking);
     } else if (b.type === "tool_use") {
+      const parsed = safeParseArgs(b.input);
       toolCalls.push({
         id: String(b.id ?? `ant_tc_${toolCalls.length + 1}`),
         name: String(b.name ?? ""),
-        arguments: safeParseArgs(b.input),
+        arguments: parsed.args,
+        parseError: parsed.parseError,
       });
     }
   }
@@ -317,14 +396,15 @@ export function parseAnthropicResponse(
     modelUsed: typeof raw.model === "string" && raw.model ? raw.model : modelUsed,
     protocol: "anthropic",
     assistantText: textParts.join("\n"),
+    reasoningText: reasoningParts.length > 0 ? reasoningParts.join("\n") : undefined,
     toolCalls,
     finishReason,
     usage: usageRaw
       ? {
           promptTokens: usageRaw.input_tokens,
           completionTokens: usageRaw.output_tokens,
-          totalTokens:
-            (usageRaw.input_tokens ?? 0) + (usageRaw.output_tokens ?? 0) || undefined,
+          totalTokens: (usageRaw.input_tokens ?? 0) + (usageRaw.output_tokens ?? 0) || undefined,
+          cachedPromptTokens: usageRaw.cache_read_input_tokens,
         }
       : undefined,
   };
@@ -391,10 +471,11 @@ export function buildGeminiPayload(params: {
   if (systemParts.length > 0) {
     payload.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
   }
-  if (params.tools && params.tools.length > 0) {
+  const sortedTools = sortToolsDeterministically(params.tools);
+  if (sortedTools.length > 0) {
     payload.tools = [
       {
-        functionDeclarations: params.tools.map((t) => ({
+        functionDeclarations: sortedTools.map((t) => ({
           name: t.name,
           description: t.description,
           parameters: t.parameters,
@@ -422,10 +503,12 @@ export function parseGeminiResponse(
       textParts.push(p.text);
     } else if (p.functionCall && typeof p.functionCall === "object") {
       const fc = p.functionCall as Record<string, unknown>;
+      const parsed = safeParseArgs(fc.args);
       toolCalls.push({
         id: `gemini_tc_${toolCalls.length + 1}`,
         name: String(fc.name ?? ""),
-        arguments: safeParseArgs(fc.args),
+        arguments: parsed.args,
+        parseError: parsed.parseError,
       });
     }
   }
@@ -453,14 +536,50 @@ export function parseGeminiResponse(
           promptTokens: usageRaw.promptTokenCount,
           completionTokens: usageRaw.candidatesTokenCount,
           totalTokens: usageRaw.totalTokenCount,
+          cachedPromptTokens: usageRaw.cachedContentTokenCount,
         }
       : undefined,
   };
 }
 
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 408 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+async function fetchWithBoundedRetry(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  maxRetries: number,
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, { ...init, signal: controller.signal });
+      clearTimeout(timer);
+      if (resp.ok || !isRetryableStatus(resp.status) || attempt === maxRetries) {
+        return resp;
+      }
+      // Consume body to free socket before backoff
+      await resp.text().catch(() => {});
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+      if (attempt === maxRetries) throw err;
+    }
+    const backoffMs = 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150);
+    await new Promise((r) => setTimeout(r, backoffMs));
+  }
+  throw lastErr ?? new Error("Exhausted bounded transient retries");
+}
+
 /**
  * Unified 10-Vendor Multi-Turn Tool-Calling Invocation Gateway.
- * Automatically dispatches to OpenAI-compatible (8 vendors), Anthropic Messages, or Google Gemini.
+ * Supports OpenAI-compatible (8 vendors), Anthropic Messages (with cache_control), and Google Gemini,
+ * with bounded transient retry (stateless LLM calls only), DeepSeek reasoning_content continuity,
+ * and KV prefix cache telemetry.
  */
 export async function invokeVendorTurn(
   params: InvokeVendorTurnParams,
@@ -478,19 +597,20 @@ export async function invokeVendorTurn(
 
   const model = params.model ?? cfg.defaultModel;
   const baseUrl = (params.baseUrl ?? cfg.defaultBaseUrl).replace(/\/$/, "");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 60_000);
+  const timeoutMs = params.timeoutMs ?? 60_000;
+  const maxRetries = params.maxRetries ?? 2;
 
-  try {
-    if (cfg.protocol === "anthropic") {
-      const payload = buildAnthropicPayload({
-        model,
-        messages: params.messages,
-        tools: params.tools,
-        temperature: params.temperature,
-        maxTokens: params.maxTokens,
-      });
-      const resp = await fetch(`${baseUrl}/messages`, {
+  if (cfg.protocol === "anthropic") {
+    const payload = buildAnthropicPayload({
+      model,
+      messages: params.messages,
+      tools: params.tools,
+      temperature: params.temperature,
+      maxTokens: params.maxTokens,
+    });
+    const resp = await fetchWithBoundedRetry(
+      `${baseUrl}/messages`,
+      {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -498,61 +618,65 @@ export async function invokeVendorTurn(
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      if (!resp.ok) {
-        throw new Error(`Anthropic HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-      }
-      const data = (await resp.json()) as Record<string, unknown>;
-      return parseAnthropicResponse(params.vendor, model, data);
+      },
+      timeoutMs,
+      maxRetries,
+    );
+    if (!resp.ok) {
+      throw new Error(`Anthropic HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
     }
+    return parseAnthropicResponse(params.vendor, model, (await resp.json()) as Record<string, unknown>);
+  }
 
-    if (cfg.protocol === "google-gemini") {
-      const payload = buildGeminiPayload({
-        messages: params.messages,
-        tools: params.tools,
-        temperature: params.temperature,
-        maxTokens: params.maxTokens,
-      });
-      const resp = await fetch(
-        `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        },
-      );
-      if (!resp.ok) {
-        throw new Error(`Google Gemini HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-      }
-      const data = (await resp.json()) as Record<string, unknown>;
-      return parseGeminiResponse(params.vendor, model, data);
-    }
-
-    // OpenAI-compatible protocol (OpenAI, DeepSeek, Qwen, GLM, Kimi, MiniMax, Doubao, Mistral)
-    const payload = buildOpenAiCompatiblePayload({
-      model,
+  if (cfg.protocol === "google-gemini") {
+    const payload = buildGeminiPayload({
       messages: params.messages,
       tools: params.tools,
       temperature: params.temperature,
       maxTokens: params.maxTokens,
     });
-    const resp = await fetch(`${baseUrl}/chat/completions`, {
+    const resp = await fetchWithBoundedRetry(
+      `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs,
+      maxRetries,
+    );
+    if (!resp.ok) {
+      throw new Error(`Google Gemini HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
+    }
+    return parseGeminiResponse(params.vendor, model, (await resp.json()) as Record<string, unknown>);
+  }
+
+  const payload = buildOpenAiCompatiblePayload({
+    model,
+    messages: params.messages,
+    tools: params.tools,
+    temperature: params.temperature,
+    maxTokens: params.maxTokens,
+  });
+  const resp = await fetchWithBoundedRetry(
+    `${baseUrl}/chat/completions`,
+    {
       method: "POST",
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey.trim()}`,
       },
       body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      throw new Error(`${cfg.displayName} HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-    }
-    const data = (await resp.json()) as Record<string, unknown>;
-    return parseOpenAiCompatibleResponse(params.vendor, model, data);
-  } finally {
-    clearTimeout(timer);
+    },
+    timeoutMs,
+    maxRetries,
+  );
+  if (!resp.ok) {
+    throw new Error(`${cfg.displayName} HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
   }
+  return parseOpenAiCompatibleResponse(
+    params.vendor,
+    model,
+    (await resp.json()) as Record<string, unknown>,
+  );
 }

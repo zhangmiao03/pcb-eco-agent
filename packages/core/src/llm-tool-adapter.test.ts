@@ -95,14 +95,18 @@ describe("10-Vendor Unified Tool-Calling Protocol Adapter", () => {
     expect(parsed.usage?.totalTokens).toBe(150);
   });
 
-  it("builds and parses Anthropic Messages tool_use / tool_result payloads", () => {
+  it("builds and parses Anthropic Messages tool_use / tool_result payloads with prompt cache_control", () => {
     const payload = buildAnthropicPayload({
       model: "claude-3-5-sonnet-latest",
       messages: SAMPLE_MESSAGES,
       tools: SAMPLE_TOOLS,
     });
-    expect(payload.system).toBe("You are a hardware ECO agent.");
-    expect((payload.tools as Array<{ input_schema: unknown }>)[0].input_schema).toBeDefined();
+    const sysBlocks = payload.system as Array<{ text: string; cache_control?: { type: string } }>;
+    expect(sysBlocks[0].text).toBe("You are a hardware ECO agent.");
+    expect(sysBlocks[0].cache_control?.type).toBe("ephemeral");
+    const toolsArr = payload.tools as Array<{ input_schema: unknown; cache_control?: { type: string } }>;
+    expect(toolsArr[0].input_schema).toBeDefined();
+    expect(toolsArr[0].cache_control?.type).toBe("ephemeral");
     const msgs = payload.messages as Array<{ role: string; content: unknown }>;
     expect(msgs[2].role).toBe("user");
     expect((msgs[2].content as Array<{ type: string }>)[0].type).toBe("tool_result");
@@ -119,13 +123,38 @@ describe("10-Vendor Unified Tool-Calling Protocol Adapter", () => {
           input: { targetVoutV: 5.0, vrefV: 0.6 },
         },
       ],
-      usage: { input_tokens: 200, output_tokens: 45 },
+      usage: { input_tokens: 200, output_tokens: 45, cache_read_input_tokens: 128 },
     });
     expect(parsed.protocol).toBe("anthropic");
     expect(parsed.finishReason).toBe("tool_calls");
     expect(parsed.assistantText).toContain("compute the divider");
     expect(parsed.toolCalls[0].arguments).toEqual({ targetVoutV: 5.0, vrefV: 0.6 });
     expect(parsed.usage?.totalTokens).toBe(245);
+    expect(parsed.usage?.cachedPromptTokens).toBe(128);
+  });
+
+  it("preserves DeepSeek reasoning_content within active tool turn and strips it on older turns", () => {
+    const payload = buildOpenAiCompatiblePayload({
+      model: "deepseek-reasoner",
+      messages: [
+        { role: "system", content: "STATIC" },
+        { role: "user", content: "turn 1" },
+        { role: "assistant", content: "old ans", reasoningContent: "OLD_THOUGHT_SHOULD_STRIP" },
+        { role: "user", content: "turn 2" },
+        {
+          role: "assistant",
+          content: "",
+          reasoningContent: "ACTIVE_TURN_THOUGHT_MUST_KEEP",
+          toolCalls: [{ id: "tc1", name: "eco_solve_feedback_divider", arguments: { targetVoutV: 3.3, vrefV: 0.6 } }],
+        },
+        { role: "tool", toolCallId: "tc1", toolName: "eco_solve_feedback_divider", content: "{}" },
+      ],
+      tools: SAMPLE_TOOLS,
+    });
+    const wire = payload.messages as Array<Record<string, unknown>>;
+    expect(wire[2].reasoning_content).toBeUndefined();
+    expect(wire[4].reasoning_content).toBe("ACTIVE_TURN_THOUGHT_MUST_KEEP");
+    expect(payload.temperature).toBeUndefined();
   });
 
   it("builds and parses Google Gemini functionDeclarations / functionCall payloads", () => {

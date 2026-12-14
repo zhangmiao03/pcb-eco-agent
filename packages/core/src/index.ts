@@ -6,4 +6,6 @@ export * from "./bom-diagnoser.js";
 export * from "./lock-audit.js";
 export * from "./llm-harness.js";
 export * from "./llm-tool-adapter.js";
+export * from "./harness-guards.js";
+export * from "./agent-loop.js";
 export * from "./harness-protocol.js";
