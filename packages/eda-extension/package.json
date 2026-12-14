@@ -1,0 +1,12 @@
+{
+  "name": "@pcb-eco/eda-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "JLCEDA Pro (.eext) lightweight companion sidebar extension for PCB ECO Agent",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node ./scripts/package-eext.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  }
+}

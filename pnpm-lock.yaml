@@ -60,6 +60,8 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/eda-extension: {}
+
   packages/mcp-server:
     dependencies:
       '@modelcontextprotocol/sdk':

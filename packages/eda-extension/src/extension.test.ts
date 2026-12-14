@@ -1,0 +1,114 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+
+const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("JLCEDA Pro companion extension (.eext)", () => {
+  it("packages valid extension.json, IIFE dist/index.js, logo PNG, and .eext archive", () => {
+    const extJson = JSON.parse(readFileSync(join(PKG_ROOT, "extension.json"), "utf8")) as {
+      name: string;
+      uuid: string;
+      version: string;
+      headerMenus: Record<string, Array<{ menuItems?: Array<{ registerFn?: string }> }>>;
+    };
+    expect(extJson.uuid).toMatch(/^[a-z0-9]{32}$/);
+
+    const eextPath = join(PKG_ROOT, "build", "dist", `${extJson.name}_v${extJson.version}.eext`);
+    expect(existsSync(eextPath)).toBe(true);
+    expect(statSync(eextPath).size).toBeGreaterThan(500);
+
+    const pngBuf = readFileSync(join(PKG_ROOT, "images", "logo.png"));
+    expect([...pngBuf.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const entries = execFileSync("/usr/bin/unzip", ["-Z1", eextPath], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    expect(entries).toContain("extension.json");
+    expect(entries).toContain("dist/index.js");
+    expect(entries).toContain("iframe/index.html");
+    expect(entries).toContain("images/logo.png");
+    expect(entries.some((e) => e.startsWith("src/"))).toBe(false);
+    expect(entries).not.toContain("package.json");
+  });
+
+  it("exposes all registerFn handlers via edaEsbuildExportName and drives SYS_IFrame + SelectControl", async () => {
+    const extJson = JSON.parse(readFileSync(join(PKG_ROOT, "extension.json"), "utf8")) as {
+      headerMenus: Record<string, Array<{ menuItems?: Array<{ registerFn?: string }> }>>;
+    };
+    const registerFns = new Set<string>();
+    for (const group of Object.values(extJson.headerMenus)) {
+      for (const top of group) {
+        for (const item of top.menuItems ?? []) {
+          if (item.registerFn) registerFns.add(item.registerFn);
+        }
+      }
+    }
+
+    const iifeCode = readFileSync(join(PKG_ROOT, "dist", "index.js"), "utf8");
+    const openCalls: Array<unknown[]> = [];
+    const closeCalls: string[] = [];
+    let markerCleared = false;
+    const store = new Map<string, string>();
+
+    const context = vm.createContext({
+      localStorage: {
+        setItem: (k: string, v: string) => store.set(k, v),
+        getItem: (k: string) => store.get(k) ?? null,
+        removeItem: (k: string) => store.delete(k),
+      },
+      eda: {
+        sys_IFrame: {
+          openIFrame: async (...args: unknown[]) => {
+            openCalls.push(args);
+            return true;
+          },
+          closeIFrame: async (id: string) => {
+            closeCalls.push(id);
+            return true;
+          },
+        },
+        sch_SelectControl: {
+          getAllSelectedPrimitives: async () => [{ getState_Designator: () => "U1" }],
+        },
+        pcb_SelectControl: {
+          getAllSelectedPrimitives: async () => [],
+        },
+        dmt_EditorControl: {
+          removeIndicatorMarkers: async () => {
+            markerCleared = true;
+            return true;
+          },
+        },
+        sys_Dialog: {
+          showInformationMessage: () => {},
+        },
+      },
+    });
+
+    vm.runInContext(iifeCode, context);
+    const exported = (context as Record<string, Record<string, (...a: unknown[]) => unknown>>)
+      .edaEsbuildExportName;
+    expect(exported).toBeTruthy();
+
+    for (const fn of registerFns) {
+      expect(typeof exported[fn]).toBe("function");
+    }
+
+    await exported.inspectSelectedOnCanvas();
+    expect(closeCalls).toEqual(["pcb-eco-agent-panel"]);
+    expect(openCalls.length).toBe(1);
+    expect(openCalls[0][0]).toBe("/iframe/index.html");
+
+    const saved = JSON.parse(store.get("pcb_eco_selected") ?? "{}") as { designators?: string[] };
+    expect(saved.designators).toEqual(["U1"]);
+
+    await exported.clearEcoMarkers();
+    expect(markerCleared).toBe(true);
+  });
+});

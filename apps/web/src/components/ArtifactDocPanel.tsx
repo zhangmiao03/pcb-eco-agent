@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Calculator,
   Crosshair,
   Download,
@@ -33,6 +34,7 @@ interface Props {
   selectedArtifact?: HarnessArtifact;
   latestRun?: HarnessRun;
   viewMode: ViewMode;
+  compactEmbed?: boolean;
   onViewModeChange: (mode: ViewMode) => void;
   onSelectArtifact: (art: HarnessArtifact) => void;
   onClose: () => void;
@@ -50,12 +52,116 @@ interface Props {
 
 type PanelTab = "overview" | "bom" | "circuit" | "visual" | "smt" | "report";
 
+function formatReportInline(raw: string) {
+  const normalized = raw.replace(/\$([^$]+)\$/g, (_, eq: string) =>
+    eq.replace(/\\text\{([^}]*)\}/g, "$1").replace(/V_\{ref\}/g, "Vref"),
+  );
+  const tokens = normalized.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, idx) => {
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      return <strong key={idx}>{tok.slice(2, -2).replace(/`/g, "")}</strong>;
+    }
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      return <code key={idx}>{tok.slice(1, -1)}</code>;
+    }
+    return <span key={idx}>{tok}</span>;
+  });
+}
+
+function ReportMarkdownView({ text }: { text: string }) {
+  const lines = text.split("\n");
+  const blocks: Array<{ kind: "table"; headers: string[]; rows: string[][] } | { kind: "line"; text: string }> = [];
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("|") && i + 1 < lines.length && /^\|[\s:-]+\|/.test(lines[i + 1].trim())) {
+      const headers = trimmed
+        .split("|")
+        .slice(1, -1)
+        .map((c) => c.trim());
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        rows.push(
+          lines[i]
+            .trim()
+            .split("|")
+            .slice(1, -1)
+            .map((c) => c.trim()),
+        );
+        i++;
+      }
+      blocks.push({ kind: "table", headers, rows });
+      continue;
+    }
+    blocks.push({ kind: "line", text: trimmed });
+    i++;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13, lineHeight: 1.65 }}>
+      {blocks.map((blk, idx) => {
+        if (blk.kind === "table") {
+          return (
+            <div key={idx} className="table-wrap" style={{ margin: "4px 0" }}>
+              <table>
+                <thead>
+                  <tr>
+                    {blk.headers.map((h, hIdx) => (
+                      <th key={hIdx}>{formatReportInline(h)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {blk.rows.map((r, rIdx) => (
+                    <tr key={rIdx}>
+                      {r.map((cell, cIdx) => (
+                        <td key={cIdx}>{formatReportInline(cell)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        const t = blk.text;
+        if (!t) return <div key={idx} style={{ height: 4 }} />;
+        if (t.startsWith("# ")) {
+          return (
+            <h3 key={idx} style={{ fontSize: 15.5, fontWeight: 700, margin: "4px 0" }}>
+              {formatReportInline(t.slice(2))}
+            </h3>
+          );
+        }
+        if (t.startsWith("## ")) {
+          return (
+            <h4 key={idx} style={{ fontSize: 14, fontWeight: 650, margin: "8px 0 2px" }}>
+              {formatReportInline(t.slice(3))}
+            </h4>
+          );
+        }
+        if (t.startsWith("- ")) {
+          return (
+            <div key={idx} style={{ display: "flex", gap: 8 }}>
+              <span style={{ color: "var(--ink-3)" }}>•</span>
+              <div style={{ flex: 1 }}>{formatReportInline(t.slice(2))}</div>
+            </div>
+          );
+        }
+        return <div key={idx}>{formatReportInline(t)}</div>;
+      })}
+    </div>
+  );
+}
+
 export function ArtifactDocPanel({
   open,
   artifacts,
   selectedArtifact,
   latestRun,
   viewMode,
+  compactEmbed = false,
   onViewModeChange,
   onSelectArtifact,
   onClose,
@@ -70,6 +176,7 @@ export function ArtifactDocPanel({
   const [width, setWidth] = useState<number>(500);
   const [fullscreen, setFullscreen] = useState(false);
   const [tab, setTab] = useState<PanelTab>("overview");
+  const [showRawReport, setShowRawReport] = useState(false);
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
 
   useEffect(() => {
@@ -101,6 +208,7 @@ export function ArtifactDocPanel({
     latestReversed.find((a) => a.kind === "markdown_report");
 
   const bomReport = bomArtifact?.payload as BomDiagnosticReport | undefined;
+  const hasRealBom = Boolean(bomReport && bomReport.summary.totalBomParts > 0);
   const l2Payload = l2Artifact?.payload as { input: L2Spec; plan: L2Plan } | undefined;
   const visualPayload = visualArtifact?.payload as VisualAuditArtifactPayload | undefined;
   const smtPayload = smtArtifact?.payload as SmtPackArtifactPayload | undefined;
@@ -130,11 +238,11 @@ export function ArtifactDocPanel({
 
   return (
     <aside
-      className={`doc-panel ${fullscreen ? "fullscreen" : ""}`}
-      style={{ width: fullscreen ? undefined : `${width}px` }}
+      className={`doc-panel ${fullscreen || compactEmbed ? "fullscreen" : ""}`}
+      style={{ width: fullscreen || compactEmbed ? undefined : `${width}px` }}
       aria-label="工程产物与审计侧栏"
     >
-      {!fullscreen && (
+      {!fullscreen && !compactEmbed && (
         <div
           className="doc-resizer"
           role="separator"
@@ -159,18 +267,31 @@ export function ArtifactDocPanel({
 
       {/* Top Toolbar with Dual-View Pill */}
       <div className="doc-tabbar">
-        <div style={{ fontWeight: 600, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          工程交付产物 ({artifacts.length})
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          {compactEmbed && (
+            <button
+              type="button"
+              className="c-chip"
+              style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+              onClick={onClose}
+            >
+              <ArrowLeft size={12} />
+              返回对话
+            </button>
+          )}
+          <div style={{ fontWeight: 600, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            工程产物 ({artifacts.length})
+          </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <div className="dual-pill" title="切换创客极简视图与工程师专业审计视图">
+          <div className="dual-pill" title="切换极简视图与工程师专业审计视图">
             <button
               type="button"
               className={viewMode === "maker" ? "active" : ""}
               onClick={() => onViewModeChange("maker")}
             >
-              极简复刻
+              极简视图
             </button>
             <button
               type="button"
@@ -181,21 +302,23 @@ export function ArtifactDocPanel({
             </button>
           </div>
 
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setFullscreen((v) => !v)}
-            title={fullscreen ? "退出全屏" : "展开全屏检视"}
-          >
-            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-          </button>
+          {!compactEmbed && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setFullscreen((v) => !v)}
+              title={fullscreen ? "退出全屏" : "展开全屏检视"}
+            >
+              {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+          )}
           <button type="button" className="icon-btn" onClick={onClose} title="关闭侧栏">
             <X size={16} />
           </button>
         </div>
       </div>
 
-      {/* Sub-navigation (MiiMiao output-navigation style) */}
+      {/* Sub-navigation */}
       <div className="output-nav">
         <button
           type="button"
@@ -205,7 +328,7 @@ export function ArtifactDocPanel({
           <LayoutGrid size={14} />
           概览与核对
         </button>
-        {bomReport && (
+        {hasRealBom && bomReport && (
           <button
             type="button"
             className={`output-nav-btn ${tab === "bom" ? "active" : ""}`}
@@ -264,8 +387,8 @@ export function ArtifactDocPanel({
       <div className="doc-body">
         {tab === "overview" && (
           <>
-            {/* KPI Summary Cards */}
-            {bomReport && (
+            {/* KPI Summary Cards (hidden on empty canvas) */}
+            {hasRealBom && bomReport && (
               <div className="kpi-mini-grid">
                 <div className="kpi-mini">
                   <div className="kpi-mini-label">立创基础库占比</div>
@@ -283,8 +406,8 @@ export function ArtifactDocPanel({
               </div>
             )}
 
-            {/* One-Click JLCPCB / SMT Manufacturing Pack Exporter Action */}
-            {onExportSmtPack && (
+            {/* One-Click JLCPCB / SMT Manufacturing Pack Exporter Action (only when parts exist) */}
+            {onExportSmtPack && (hasRealBom || Boolean(smtPayload)) && (
               <div
                 className="panel"
                 style={{
@@ -397,62 +520,88 @@ export function ArtifactDocPanel({
                 <div className="panel-header">
                   <h4 className="panel-title">
                     <ShieldCheck size={14} color="var(--ok)" />
-                    {latestRun.auditReceipt.contract} 独立审核证据
+                    {viewMode === "engineer"
+                      ? `${latestRun.auditReceipt.contract} 独立审核证据`
+                      : "交付核对结论"}
                   </h4>
-                  <span className="mono" style={{ fontSize: 11, color: "var(--ink-3)" }}>
-                    SHA {latestRun.auditReceipt.boundProjectSha256.slice(0, 12)}
-                  </span>
+                  {viewMode === "engineer" && (
+                    <span className="mono" style={{ fontSize: 11, color: "var(--ink-3)" }}>
+                      SHA {latestRun.auditReceipt.boundProjectSha256.slice(0, 12)}
+                    </span>
+                  )}
                 </div>
                 <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {latestRun.auditReceipt.checks.map((c) => (
-                    <div key={c.id} style={{ fontSize: 12.5 }}>
-                      <div style={{ fontWeight: 600 }}>
-                        {c.status === "passed" ? "✓ " : "✕ "}
-                        {c.title}
+                  {latestRun.auditReceipt.checks.map((c) => {
+                    const joined = c.findings.join("；");
+                    const isLong = viewMode === "maker" && joined.length > 110;
+                    return (
+                      <div key={c.id} style={{ fontSize: 12.5 }}>
+                        <div style={{ fontWeight: 600 }}>
+                          {c.status === "passed" ? "✓ " : "✕ "}
+                          {c.title}
+                        </div>
+                        <div style={{ color: "var(--ink-3)", fontSize: 12 }}>
+                          {isLong ? `${joined.slice(0, 110)}…` : joined}
+                          {isLong && visualPayload && (
+                            <button
+                              type="button"
+                              style={{
+                                border: 0,
+                                background: "transparent",
+                                color: "#2563eb",
+                                fontSize: 11.5,
+                                cursor: "pointer",
+                                padding: "0 4px",
+                              }}
+                              onClick={() => setTab("visual")}
+                            >
+                              查看画布与视觉详情 ›
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div style={{ color: "var(--ink-3)", fontSize: 12 }}>
-                        {c.findings.join("；")}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
 
-            {/* Registered Artifact File List */}
-            <div className="panel">
-              <div className="panel-header">
-                <h4 className="panel-title">本会话不可变产物快照</h4>
-              </div>
-              <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {artifacts.map((a) => (
-                  <button
-                    key={a.artifact_id}
-                    type="button"
-                    className="task-row"
-                    style={{
-                      background:
-                        selectedArtifact?.artifact_id === a.artifact_id ? "#f2f2f2" : "transparent",
-                    }}
-                    onClick={() => {
-                      onSelectArtifact(a);
-                      if (a.kind === "bom_diff") setTab("bom");
-                      else if (a.kind === "l2_circuit") setTab("circuit");
-                      else if (a.kind === "visual_audit") setTab("visual");
-                      else if (a.kind === "smt_pack") setTab("smt");
-                      else if (a.kind === "markdown_report") setTab("report");
-                    }}
-                  >
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 12.5 }}>{a.title}</div>
-                      <div className="mono" style={{ fontSize: 11, color: "var(--ink-3)" }}>
-                        {a.filename} · sha256:{a.sha256.slice(0, 10)}
+            {/* Registered Artifact File List (Engineer view only to avoid repeating left panel cards) */}
+            {viewMode === "engineer" && (
+              <div className="panel">
+                <div className="panel-header">
+                  <h4 className="panel-title">本会话不可变产物快照</h4>
+                </div>
+                <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {artifacts.map((a) => (
+                    <button
+                      key={a.artifact_id}
+                      type="button"
+                      className="task-row"
+                      style={{
+                        background:
+                          selectedArtifact?.artifact_id === a.artifact_id ? "#f2f2f2" : "transparent",
+                      }}
+                      onClick={() => {
+                        onSelectArtifact(a);
+                        if (a.kind === "bom_diff") setTab("bom");
+                        else if (a.kind === "l2_circuit") setTab("circuit");
+                        else if (a.kind === "visual_audit") setTab("visual");
+                        else if (a.kind === "smt_pack") setTab("smt");
+                        else if (a.kind === "markdown_report") setTab("report");
+                      }}
+                    >
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>{a.title}</div>
+                        <div className="mono" style={{ fontSize: 11, color: "var(--ink-3)" }}>
+                          {a.filename} · sha256:{a.sha256.slice(0, 10)}
+                        </div>
                       </div>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </>
         )}
 
@@ -836,11 +985,32 @@ export function ArtifactDocPanel({
         )}
 
         {tab === "report" && mdArtifact && (
-          <pre className="code-block">
-            {typeof mdArtifact.payload === "string"
-              ? mdArtifact.payload
-              : JSON.stringify(mdArtifact.payload, null, 2)}
-          </pre>
+          <div className="panel">
+            <div className="panel-header">
+              <h4 className="panel-title">{mdArtifact.title}</h4>
+              {typeof mdArtifact.payload === "string" && viewMode === "engineer" && (
+                <button
+                  type="button"
+                  className="c-chip"
+                  style={{ height: 24, fontSize: 11, padding: "0 8px" }}
+                  onClick={() => setShowRawReport((v) => !v)}
+                >
+                  {showRawReport ? "排版视图" : "原始文本"}
+                </button>
+              )}
+            </div>
+            <div className="panel-body">
+              {typeof mdArtifact.payload === "string" && !showRawReport ? (
+                <ReportMarkdownView text={mdArtifact.payload} />
+              ) : (
+                <pre className="code-block">
+                  {typeof mdArtifact.payload === "string"
+                    ? mdArtifact.payload
+                    : JSON.stringify(mdArtifact.payload, null, 2)}
+                </pre>
+              )}
+            </div>
+          </div>
         )}
       </div>
     </aside>

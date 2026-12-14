@@ -458,6 +458,8 @@ export interface BootstrapPayload {
   };
   lcedaProAvailable: boolean;
   lcedaProPath: string;
+  edaExtensionAvailable?: boolean;
+  edaExtensionDownloadUrl?: string;
   mcpServerPath: string;
   frozenMcpTools: string[];
   vendors: VendorInfo[];

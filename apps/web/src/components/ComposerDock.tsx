@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
-  Blocks,
   Cpu,
   Eye,
   FolderOpen,
@@ -9,7 +8,6 @@ import {
   Link2,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
@@ -48,6 +46,7 @@ interface Props {
   liveEdaStatus?: LiveEdaConnectionStatus | null;
   attachingLiveEda?: boolean;
   onAttachLiveEda?: () => void;
+  compactEmbed?: boolean;
   frozenTools: string[];
   starters: StarterScenario[];
   datasheetImage?: DatasheetImagePayload | null;
@@ -101,7 +100,8 @@ export function ComposerDock({
   liveEdaStatus,
   attachingLiveEda,
   onAttachLiveEda,
-  frozenTools,
+  compactEmbed = false,
+  frozenTools: _frozenTools,
   starters,
   datasheetImage,
   onDatasheetImageChange,
@@ -110,7 +110,7 @@ export function ComposerDock({
   popoverPlacement = "up",
   onSubmit,
 }: Props) {
-  const [openPopover, setOpenPopover] = useState<"project" | "policy" | "model" | "mcp" | null>(
+  const [openPopover, setOpenPopover] = useState<"project" | "policy" | "model" | null>(
     null,
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -153,16 +153,16 @@ export function ComposerDock({
 
   const vendorLabel =
     vendor === "deterministic"
-      ? "确定性工程内核"
-      : `${selectedVendorObj?.displayName.split("（")[0] ?? vendor} · ${
-          activeModelMeta?.name ?? effectiveModelId
-        }${activeModelMeta?.supportedEffortLevels ? ` · ${effort}` : ""}`;
+      ? "确定性内核"
+      : `${activeModelMeta?.name ?? effectiveModelId}`;
 
-  const shortProject = projectPath
-    ? projectPath.startsWith("live-eda://")
-      ? `⚡ ${projectPath.split("/").slice(-1)[0] || "Live EDA"}`
-      : projectPath.split("/").slice(-2).join("/")
-    : "未绑定 .eprj3";
+  const isLiveBound = projectPath.startsWith("live-eda://");
+  const shortLiveName = isLiveBound ? projectPath.split("/").slice(-1)[0] || "实时窗口" : "";
+  const shortProject = isLiveBound
+    ? `已直连：${shortLiveName}`
+    : projectPath
+      ? projectPath.split("/").slice(-2).join("/")
+      : "未绑定 .eprj3";
 
   const liveUserSession = liveEdaStatus?.sessions.find(
     (s) => s.sessionId === liveEdaStatus.preferredUserSessionId,
@@ -510,87 +510,118 @@ export function ComposerDock({
         </div>
       )}
 
-      {/* Popover: Frozen MCP Tool Contract */}
-      {openPopover === "mcp" && (
-        <div className={popoverCls} style={{ width: 360 }}>
-          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
-            每 Run 冻结 MCP 工具合同 (tools_allow)
-          </div>
-          <div style={{ fontSize: 11.5, color: "var(--ink-3)", marginBottom: 8 }}>
-            创建 Run 时冻结精确工具清单，未知工具或越界路径直接 Fail-Closed：
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            {frozenTools.map((t) => (
-              <div
-                key={t}
-                className="mono"
-                style={{
-                  fontSize: 12,
-                  padding: "4px 8px",
-                  background: "#f7f7f7",
-                  borderRadius: 6,
-                }}
-              >
-                ✓ {t}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Main Rounded Input Card */}
       <div className="input-card">
         <div className="composer-context-bar" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <button
-              type="button"
-              className="project-pill"
-              onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
-              title={projectPath}
-            >
-              <FolderOpen size={13} />
-              <span className="mono">{shortProject}</span>
-            </button>
-            <span style={{ fontSize: 11.5, color: "var(--ink-4)" }}>
-              点击切换本地 .eprj3
-            </span>
-          </div>
-
-          {onAttachLiveEda && (
-            <button
-              type="button"
-              className="project-pill"
-              style={{
-                background: liveEdaStatus?.preferredUserSessionId ? "#ecfdf5" : "#f5f5f5",
-                borderColor: liveEdaStatus?.preferredUserSessionId ? "#a7f3d0" : "var(--border)",
-                color: liveEdaStatus?.preferredUserSessionId ? "#065f46" : "var(--ink-3)",
-              }}
-              disabled={attachingLiveEda || disabled || !liveEdaStatus?.preferredUserSessionId}
-              onClick={onAttachLiveEda}
-              title={
-                liveWindowTitle
-                  ? `直连读取当前打开的嘉立创EDA专业版窗口：${liveWindowTitle}`
-                  : "未检测到运行中的嘉立创EDA专业版窗口"
-              }
-            >
-              <span
+          {isLiveBound ? (
+            <>
+              <button
+                type="button"
+                className="project-pill"
                 style={{
-                  width: 7,
-                  height: 7,
-                  borderRadius: "50%",
-                  background: liveEdaStatus?.preferredUserSessionId ? "#10b981" : "#a1a1aa",
-                  display: "inline-block",
+                  background: "#ecfdf5",
+                  borderColor: "#a7f3d0",
+                  color: "#065f46",
                 }}
-              />
-              <Link2 size={12} />
-              <span>
-                {attachingLiveEda
-                  ? "正在直连读取..."
-                  : liveWindowTitle
-                    ? `直连当前 EDA 窗口 (${liveWindowTitle.slice(0, 18)}${liveWindowTitle.length > 18 ? "…" : ""})`
-                    : "未检测到实时 EDA 窗口"}
-              </span>
-            </button>
+                onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
+                title={projectPath}
+              >
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: "50%",
+                    background: "#10b981",
+                    display: "inline-block",
+                    flexShrink: 0,
+                  }}
+                />
+                <span className="mono">
+                  {compactEmbed ? shortLiveName : `已直连：${shortLiveName}`}
+                </span>
+              </button>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {onAttachLiveEda && (
+                  <button
+                    type="button"
+                    className="project-pill"
+                    style={{ cursor: "pointer" }}
+                    disabled={attachingLiveEda || disabled}
+                    onClick={onAttachLiveEda}
+                    title="从当前嘉立创EDA窗口重新读取画布与 BOM"
+                  >
+                    <RefreshCw size={11} className={attachingLiveEda ? "spin" : undefined} />
+                    <span>{attachingLiveEda ? "同步中..." : "重新同步"}</span>
+                  </button>
+                )}
+                {!compactEmbed && (
+                  <button
+                    type="button"
+                    className="project-pill"
+                    style={{ cursor: "pointer", background: "#ffffff", color: "var(--ink-3)" }}
+                    onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
+                  >
+                    <FolderOpen size={11} />
+                    <span>切回本地 .eprj3</span>
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="project-pill"
+                onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
+                title={projectPath}
+              >
+                <FolderOpen size={13} />
+                <span className="mono">{shortProject}</span>
+              </button>
+
+              {onAttachLiveEda && (
+                <button
+                  type="button"
+                  className="project-pill"
+                  style={{
+                    background: liveEdaStatus?.preferredUserSessionId ? "#ecfdf5" : "#f5f5f5",
+                    borderColor: liveEdaStatus?.preferredUserSessionId ? "#a7f3d0" : "var(--border)",
+                    color: liveEdaStatus?.preferredUserSessionId ? "#065f46" : "var(--ink-3)",
+                    cursor: liveEdaStatus?.preferredUserSessionId ? "pointer" : "default",
+                  }}
+                  disabled={attachingLiveEda || disabled || !liveEdaStatus?.preferredUserSessionId}
+                  onClick={onAttachLiveEda}
+                  title={
+                    liveWindowTitle
+                      ? `直连读取当前打开的嘉立创EDA专业版窗口：${liveWindowTitle}`
+                      : "未检测到运行中的嘉立创EDA专业版窗口"
+                  }
+                >
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: "50%",
+                      background: liveEdaStatus?.preferredUserSessionId ? "#10b981" : "#a1a1aa",
+                      display: "inline-block",
+                    }}
+                  />
+                  <Link2 size={12} />
+                  <span>
+                    {attachingLiveEda
+                      ? "正在直连..."
+                      : liveWindowTitle
+                        ? compactEmbed
+                          ? "直连画布"
+                          : `直连当前 EDA 窗口 (${liveWindowTitle.slice(0, 14)}${liveWindowTitle.length > 14 ? "…" : ""})`
+                        : compactEmbed
+                          ? "未检测到窗口"
+                          : "未检测到实时 EDA 窗口"}
+                  </span>
+                </button>
+              )}
+            </>
           )}
         </div>
 
@@ -665,11 +696,6 @@ export function ComposerDock({
               {POLICY_LABELS[executionPolicy]}
             </button>
 
-            <span className="c-chip active" title="高风险硬件改图强制执行 SHA-256 绑定独立交付审核">
-              <ShieldCheck size={13} color="var(--ok)" />
-              独立核对: 强制
-            </span>
-
             <button
               type="button"
               className={`c-chip ${openPopover === "model" ? "active" : ""}`}
@@ -677,15 +703,6 @@ export function ComposerDock({
             >
               <Cpu size={13} />
               {vendorLabel}
-            </button>
-
-            <button
-              type="button"
-              className={`c-chip ${openPopover === "mcp" ? "active" : ""}`}
-              onClick={() => setOpenPopover(openPopover === "mcp" ? null : "mcp")}
-            >
-              <Blocks size={13} />
-              MCP ({frozenTools.length})
             </button>
 
             {onDatasheetImageChange && (
@@ -704,7 +721,7 @@ export function ComposerDock({
                   title="上传候选 IC 的 Datasheet 规格书或引脚定义截图（多模态视觉提取参数）"
                 >
                   <ImagePlus size={13} />
-                  {datasheetImage ? "已附手册截图" : "附手册截图"}
+                  {datasheetImage ? "已附手册截图" : compactEmbed ? "附截图" : "附手册截图"}
                 </button>
               </>
             )}

@@ -44,6 +44,7 @@ pcb-eco-agent/
 ├── packages/
 │   ├── core/                 # 领域模型、确定性电路公式引擎、多模型 Harness 编排
 │   ├── eda-bridge/           # LCEDA-Pro CLI / MCP 桌面桥接与事务执行器
+│   ├── eda-extension/        # 嘉立创EDA专业版伴侣插件（.eext 内嵌侧栏 + 选区直连）
 │   ├── cli/                  # pcb-eco 命令行工具 & eco-bench 多模型基准评测套件
 │   └── mcp-server/           # 标准 MCP Server（供第三方及官方画板 Agent 集成）
 ├── skills/
@@ -74,7 +75,7 @@ pcb-eco-agent/
 - [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **10 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`、`eco_extract_datasheet_spec`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
 - [x] **嘉立创 SMT 一键投产下单包**：通过 `pcb_ManufactureData` 静默接口一键导出原生 UTF-16LE（`FF FE` BOM）制表符分隔 `JLCPCB_BOM.csv`、`JLCPCB_CPL.csv`（mm）、`JLCPCB_Gerber.zip`、新手零门槛 FR-4 下单参数卡与直达嘉立创 PCB/SMT/商城配单 URL（支持 `pcb-eco export-smt` / MCP / Web 工作台一键触发）
 - [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计 + SSE 流式纠偏**：Web 工作台一键「直连当前 EDA 窗口」只读挂载 `嘉立创EDA(专业版)`，支持 `generateIndicatorMarkers` 画布高亮、**`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）**多模态视觉 `HardwareAudit/v1` 与 Token 级 SSE 流式输出（`thought.delta` / `message.delta`）及运行中实时纠偏（Steer）
-- [x] **全球 10 家模型厂商动态拉取与 Harness v2**：支持 10 厂商三大协议（OpenAI 兼容 8 家 / Anthropic / Gemini）、`/api/v1/vendors/:id/models` 实时发现新模型（已默认点亮 `DeepSeek-V4.1-Flash` 与 `DeepSeek-V4-Pro`）、Pi 树形分支会话、OpenCode 死循环/权限护栏与 KV 前缀缓存优化（实测 DeepSeek 缓存命中 71%）
+- [x] **嘉立创EDA专业版伴侣插件（`.eext` 内嵌侧栏）+ 极简工作台**：新增 `packages/eda-extension`（打包产物 `pcb-eco-agent_v0.1.0.eext`，工作台首页支持一键下载 `GET /api/v1/eda/extension.eext`），可在嘉立创EDA顶部菜单通过 `SYS_IFrame` 直接呼出 `?embed=eda` 窄侧栏并读取画布选区（`SCH_SelectControl` / `PCB_SelectControl`）；Web 工作台默认切换为清晰「极简视图」、空画布直连自动降噪、动态上下文追问与 Markdown 排版报告
 - [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 与 DeepSeek 真机 5/5 实测均已归档至 `benchmarks/results/SUMMARY.md`
 - [ ] 使用各厂商真实 API Key 跑满全球 10 家模型厂商同版本实测记录 + 开源广场真实老工程公测 + 录屏演示视频（Phase 4）
 

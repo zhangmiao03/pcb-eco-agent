@@ -426,6 +426,10 @@ export async function startWorkbenchServer(options: {
           apiKeyConfigured: Boolean(process.env[v.envApiKey]),
           curatedModels: CURATED_VENDOR_MODELS[v.id] ?? [],
         }));
+        const eextPath = join(
+          REPO_ROOT,
+          "packages/eda-extension/build/dist/pcb-eco-agent_v0.1.0.eext",
+        );
         sendJson(res, 200, {
           workspace: {
             id: "ws_pcb_eco_local",
@@ -434,6 +438,8 @@ export async function startWorkbenchServer(options: {
           },
           lcedaProAvailable: harness.isLcedaAvailable(),
           lcedaProPath: DEFAULT_LCEDA_BIN,
+          edaExtensionAvailable: existsSync(eextPath),
+          edaExtensionDownloadUrl: "/api/v1/eda/extension.eext",
           mcpServerPath: join(REPO_ROOT, "packages/mcp-server/dist/index.js"),
           frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
           vendors,
@@ -491,7 +497,7 @@ export async function startWorkbenchServer(options: {
             },
             {
               id: "showcase-24v",
-              tag: "零 Spec 实战 · 24V 工业网关换国产 40V 芯洲",
+              tag: "零 Spec · 24V 工业网关换国产",
               title: "无需手写 eco-spec：自动追踪 24V→5V 网表，TPS54331 (8脚) 换国产芯洲 SCT2430 (9脚 ESOP-8, C509397)",
               prompt:
                 "当前 24V 工业物联网网关板的 U1 TPS54331DR 缺货，且不满足单国产化交付，请无需任何配置文件直接自动解析原理图网表并把 U1 替换为 40V/+125℃ 国产芯洲 SCT2430STER (C509397)，核验 24V 安全裕量与 5.0V 分压并完成局部布线。",
@@ -726,6 +732,29 @@ export async function startWorkbenchServer(options: {
       }
 
       // Live JLCEDA Pro GUI Sessions & Attach / Highlight / Visual Audit (P0-1 + P0-2)
+      if (method === "GET" && pathname === "/api/v1/eda/extension.eext") {
+        const eextPath = join(
+          REPO_ROOT,
+          "packages/eda-extension/build/dist/pcb-eco-agent_v0.1.0.eext",
+        );
+        if (!existsSync(eextPath)) {
+          sendJson(res, 404, {
+            error:
+              "Extension package not built yet; run pnpm --filter @pcb-eco/eda-extension build",
+          });
+          return;
+        }
+        const buf = readFileSync(eextPath);
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(buf.length),
+          "Content-Disposition": 'attachment; filename="pcb-eco-agent_v0.1.0.eext"',
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end(buf);
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/v1/eda/sessions") {
         const status = await listLiveEdaSessions();
         sendJson(res, 200, status);

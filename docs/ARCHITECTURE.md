@@ -49,7 +49,7 @@ flowchart TB
 
 | 运行模式 | 适用场景 | 拓扑链路 | 关键保障 |
 |---|---|---|---|
-| **Local-First（大赛评审默认）** | 评委与开源用户本地一键运行、离线测试集复现 | `本地 Web UI / CLI` → `本地 Harness` → `LCEDA-Pro CLI / --mcp stdio` | 零私有云依赖、内置离线器件与手册快照、100% 确定性复现 |
+| **Local-First（大赛评审默认）** | 评委与开源用户本地一键运行、离线测试集复现 | `本地 Web / .eext 内嵌侧栏 (?embed=eda)` → `本地 Harness` → `LCEDA-Pro CLI / --mcp stdio` | 零私有云依赖、支持在嘉立创EDA软件内部 `SYS_IFrame` 直接呼出侧栏、100% 确定性复现 |
 | **Cloud Harness + Local Bridge（团队/商业化扩展）** | 跨团队 BOM 审批、企业共享替料库、赛后生态合作 | `云端 Web 工作台 & Cloud Harness` → `浏览器/本地 --mcp http` → `工程师本机 LCEDA-Pro` | 工程源文件不出本机，云端沉淀已验证替料知识库与多人 ECO 审计记录 |
 
 ---

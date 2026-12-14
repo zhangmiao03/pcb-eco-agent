@@ -811,6 +811,8 @@ export class PcbEcoHarnessEngine {
     visualAudit?: VisualHardwareAuditReport;
     liveSessionId: string;
     friendlyName: string;
+    isEmptyCanvas: boolean;
+    bomPartsCount: number;
   }> {
     const startedEpoch = Date.now();
     const target = options.target ?? "smt-costdown";
@@ -819,6 +821,7 @@ export class PcbEcoHarnessEngine {
       target,
       capturePreview: options.capturePreview !== false,
     });
+    const isEmptyCanvas = snapshot.bomParts.length === 0;
 
     const boundPath = snapshot.localProjectDir ?? `live-eda://${snapshot.sessionId}/${snapshot.friendlyName}`;
     const conv = this.createConversation({
@@ -912,20 +915,22 @@ export class PcbEcoHarnessEngine {
     this.runs.set(runId, run);
     conv.runIds.push(runId);
 
-    // Register BOM diagnostic artifact
-    this.registerArtifact(run, {
-      title: `实时 BOM 诊断 (${snapshot.friendlyName})`,
-      filename: "live-bom-diagnostic.json",
-      kind: "bom_diff",
-      media_type: "application/json",
-      summary: `${snapshot.diagnostic.summary.totalBomParts} 颗器件 · 基础库 ${snapshot.diagnostic.summary.currentBasicRatePct}% → ${snapshot.diagnostic.summary.projectedBasicRatePct}%`,
-      payload: snapshot.diagnostic,
-    });
+    // Register BOM diagnostic artifact ONLY when the live project has schematic parts
+    if (!isEmptyCanvas) {
+      this.registerArtifact(run, {
+        title: `实时 BOM 诊断 (${snapshot.friendlyName})`,
+        filename: "live-bom-diagnostic.json",
+        kind: "bom_diff",
+        media_type: "application/json",
+        summary: `${snapshot.diagnostic.summary.totalBomParts} 颗器件 · 基础库 ${snapshot.diagnostic.summary.currentBasicRatePct}% → ${snapshot.diagnostic.summary.projectedBasicRatePct}%`,
+        payload: snapshot.diagnostic,
+      });
+    }
 
-    // Optional Multimodal Visual HardwareAudit/v1 on captured live canvas PNG
+    // Optional Multimodal Visual HardwareAudit/v1 on non-empty captured live canvas PNG
     let visualAudit: VisualHardwareAuditReport | undefined;
     let visualAuditError: string | undefined;
-    if (snapshot.canvasPreview) {
+    if (!isEmptyCanvas && snapshot.canvasPreview) {
       const hasVisionCredential = Boolean(
         options.sessionApiKey || (vendorCfg && process.env[vendorCfg.envApiKey]),
       );
@@ -1000,16 +1005,20 @@ export class PcbEcoHarnessEngine {
     run.auditReceipt = {
       contract: "HardwareAudit/v1",
       status: "passed",
-      summaryTitle: `已只读直连嘉立创EDA窗口「${snapshot.friendlyName}」（0 破坏修改）`,
+      summaryTitle: isEmptyCanvas
+        ? `已只读连接「${snapshot.friendlyName}」（当前为空画布，等待放置器件）`
+        : `已只读直连嘉立创EDA窗口「${snapshot.friendlyName}」（0 破坏修改）`,
       boundProjectSha256: digest,
       checks: [
         {
           id: "live_window_attach",
-          title: "嘉立创EDA专业版实时窗口直连",
+          title: isEmptyCanvas ? "已只读连接实时窗口 · 当前为空画布" : "嘉立创EDA专业版实时窗口直连",
           status: "passed",
           scope: [snapshot.friendlyName, `session:${snapshot.sessionId.slice(0, 8)}`],
           findings: [
-            `板卡 ${snapshot.boards.length} 块 · 原理图 BOM ${snapshot.bomParts.length} 颗 · PCB 封装 ${snapshot.pcbPlacements.length} 颗 · 飞线 ${snapshot.ratlinesCount} 条 · SCH DRC ${snapshot.schDrcCount ?? "N/A"}`,
+            isEmptyCanvas
+              ? "画布暂未放置原理图器件，已跳过空白画布视觉审计"
+              : `板卡 ${snapshot.boards.length} 块 · 原理图 BOM ${snapshot.bomParts.length} 颗 · PCB 封装 ${snapshot.pcbPlacements.length} 颗 · 飞线 ${snapshot.ratlinesCount} 条 · SCH DRC ${snapshot.schDrcCount ?? "N/A"}`,
           ],
         },
         ...(visualAudit
@@ -1026,18 +1035,19 @@ export class PcbEcoHarnessEngine {
       ],
     };
 
-    const mdLines = [
-      `### 已直连读取当前嘉立创EDA专业版窗口：**${snapshot.friendlyName}**`,
-      ``,
-      `- **实时会话**：\`${snapshot.sessionId.slice(0, 12)}\`（只读挂载，不关闭也不改动你当前的 EDA 窗口）`,
-      snapshot.localProjectDir
-        ? `- **本地工程目录**：\`${snapshot.localProjectDir}\``
-        : `- **工程来源**：当前内存/云端打开工程（UUID \`${snapshot.projectUuid.slice(0, 12)}\`）`,
-      `- **实时结构统计**：板卡 **${snapshot.boards.length}** 块 · 原理图 BOM **${snapshot.bomParts.length}** 颗 · PCB 封装 **${snapshot.pcbPlacements.length}** 颗 · 未连接飞线 **${snapshot.ratlinesCount}** 条 · SCH DRC **${snapshot.schDrcCount ?? "N/A"}**`,
-      snapshot.bomParts.length > 0
-        ? `- **BOM 基础库诊断**：当前基础库占比 **${snapshot.diagnostic.summary.currentBasicRatePct}%** → 预计 **${snapshot.diagnostic.summary.projectedBasicRatePct}%**（可省换料费约 **¥${snapshot.diagnostic.summary.estimatedFeederFeeSavedCny}**），点击右侧面板「在嘉立创画布高亮标出」即可在你的嘉立创画布上直接圈出待优化位号。`
-        : `- **提示**：当前打开的「${snapshot.friendlyName}」画布上暂未放置原理图器件（空模板工程）。你可以在嘉立创EDA专业版里打开任意已有工程或放几颗器件后，再次点击「直连当前 EDA 窗口」即可秒读实时 BOM 并支持画布高亮标注！`,
-    ];
+    const mdLines = isEmptyCanvas
+      ? [
+          `### 🟢 已连接嘉立创EDA实时窗口：**${snapshot.friendlyName}**`,
+          ``,
+          `当前画布暂未放置原理图器件（新建/空模板工程，0 破坏只读连接）。`,
+          `- 请在 **嘉立创EDA(专业版)** 中打开目标工程或放置器件后，点击下方 **「重新同步当前窗口」** 即可自动扫描 BOM、在画布高亮风险位号或一键导出投产下单包。`,
+        ]
+      : [
+          `### 🟢 已直连读取当前嘉立创EDA专业版窗口：**${snapshot.friendlyName}**`,
+          ``,
+          `- **实时结构**：板卡 **${snapshot.boards.length}** 块 · 原理图 BOM **${snapshot.bomParts.length}** 颗 · PCB 封装 **${snapshot.pcbPlacements.length}** 颗 · 未连接飞线 **${snapshot.ratlinesCount}** 条 · SCH DRC **${snapshot.schDrcCount ?? "N/A"}**`,
+          `- **BOM 基础库诊断**：当前基础库占比 **${snapshot.diagnostic.summary.currentBasicRatePct}%** → 可收敛至 **${snapshot.diagnostic.summary.projectedBasicRatePct}%**（预计可省换料费约 **¥${snapshot.diagnostic.summary.estimatedFeederFeeSavedCny}**），可在右侧面板一键高亮画布待优化位号。`,
+        ];
 
     if (visualAudit) {
       mdLines.push(
@@ -1065,6 +1075,8 @@ export class PcbEcoHarnessEngine {
       visualAudit,
       liveSessionId: snapshot.sessionId,
       friendlyName: snapshot.friendlyName,
+      isEmptyCanvas,
+      bomPartsCount: snapshot.bomParts.length,
     };
   }
 

@@ -1362,3 +1362,77 @@ td {
   font-size: 13px;
   color: var(--ink-3);
 }
+
+/* Home Live EDA + Extension Quick Bar */
+.home-live-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fafafa;
+}
+
+/* Embedded JLCEDA IFrame Compact Mode (?embed=eda, <= 430px width) */
+.mii-app.embed-mode {
+  position: relative;
+  width: 100%;
+  overflow-x: hidden;
+}
+
+.embed-topbar {
+  height: 42px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #ffffff;
+  flex: none;
+}
+
+.embed-mode .surface-scroll {
+  padding: 12px 12px 10px;
+}
+
+.embed-mode .home-hero {
+  margin: 12px auto 14px;
+  gap: 14px;
+}
+
+.embed-mode .home-greeting h1 {
+  font-size: 18px;
+}
+
+.embed-mode .home-greeting p {
+  font-size: 12px;
+}
+
+.embed-mode .composer-dock {
+  padding: 6px 10px 10px;
+}
+
+.embed-mode .input-card {
+  padding: 8px 10px;
+  border-radius: 14px;
+}
+
+.embed-mode .starter-grid {
+  grid-template-columns: 1fr;
+}
+
+.embed-mode .popover-card {
+  width: min(390px, calc(100vw - 24px)) !important;
+  max-width: calc(100vw - 24px);
+}
+
+.embed-mode .doc-panel.fullscreen {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  z-index: 30;
+}

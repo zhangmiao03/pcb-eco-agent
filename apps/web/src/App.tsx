@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ChevronDown,
+  ChevronUp,
   Cpu,
+  Download,
   GitBranch,
   Globe,
+  Link2,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
   Plus,
+  RefreshCw,
 } from "lucide-react";
 import { ArtifactDocPanel } from "./components/ArtifactDocPanel";
 import { ComposerDock } from "./components/ComposerDock";
@@ -16,6 +21,7 @@ import { HarnessTurnCard } from "./components/HarnessTurnCard";
 import { VendorMatrixPanel } from "./components/VendorMatrixPanel";
 import type {
   ApprovalResolutionDecision,
+  BomDiagnosticReport,
   BootstrapPayload,
   ConversationSummary,
   DatasheetImagePayload,
@@ -31,18 +37,67 @@ import type {
   WorkspaceNav,
 } from "./types";
 
-const FOLLOWUP_SUGGESTIONS = [
-  "如果输入电压升到 24V 还能用这颗芯片吗？",
-  "把输出电压调成 5.0V 重算一下立创基础库分压电阻",
-  "如果要求 +125℃ 工业宽温工况会怎么处理？",
-  "模拟锁定器件 U2 进入封装禁区，验证空间干涉自动回滚",
-];
+const PRIMARY_STARTER_IDS = new Set(["case-01", "case-02", "showcase-24v"]);
+
+function computeContextualFollowups(
+  activeConv: ConversationSummary | null,
+  artifacts: HarnessArtifact[],
+): { pills: string[]; isLiveEmptyCanvas: boolean } {
+  const isLiveSession = Boolean(activeConv?.projectPath.startsWith("live-eda://"));
+  const bomArt = [...artifacts].reverse().find((a) => a.kind === "bom_diff");
+  const bomReport = bomArt?.payload as BomDiagnosticReport | undefined;
+
+  if (isLiveSession && (!bomReport || bomReport.summary.totalBomParts === 0)) {
+    return { pills: [], isLiveEmptyCanvas: true };
+  }
+
+  const hasL2 = artifacts.some((a) => a.kind === "l2_circuit");
+  if (hasL2) {
+    return {
+      pills: [
+        "如果输入电压升到 24V 还能用这颗芯片吗？",
+        "如果要求 +125℃ 工业宽温工况会怎么处理？",
+        "一键导出嘉立创 BOM / CPL / Gerber 投产下单包",
+      ],
+      isLiveEmptyCanvas: false,
+    };
+  }
+
+  if (bomReport && bomReport.summary.l1ConvergeableParts > 0) {
+    return {
+      pills: [
+        `把 ${bomReport.summary.l1ConvergeableParts} 颗扩展库器件批量收敛到立创基础库`,
+        "检查主电源芯片能否跨型号替换为国产现货",
+        "一键导出嘉立创 BOM / CPL / Gerber 投产下单包",
+      ],
+      isLiveEmptyCanvas: false,
+    };
+  }
+
+  return {
+    pills: [
+      "扫描当前工程 BOM 基础库占比与耐压隐患",
+      "一键导出嘉立创 BOM / CPL / Gerber 投产下单包",
+    ],
+    isLiveEmptyCanvas: false,
+  };
+}
 
 export function App() {
+  const initialQuery = useMemo(() => {
+    const sp = new URLSearchParams(window.location.search);
+    return {
+      embedMode: sp.get("embed") === "eda",
+      autoAttach: sp.get("autoAttach") === "1",
+      selected: (sp.get("selected") ?? "").trim(),
+    };
+  }, []);
+
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showAllStarters, setShowAllStarters] = useState(false);
   const [nav, setNav] = useState<WorkspaceNav>("chat");
-  const [viewMode, setViewMode] = useState<ViewMode>("engineer");
+  const [viewMode, setViewMode] = useState<ViewMode>("maker");
 
   // Active conversation state (null = Agent Home)
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -53,7 +108,11 @@ export function App() {
   const [selectedArtifact, setSelectedArtifact] = useState<HarnessArtifact | undefined>(undefined);
 
   // Composer state
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() =>
+    initialQuery.selected
+      ? `针对当前嘉立创画布选中的器件 ${initialQuery.selected}：请诊断基础库 / 国产现货替代方案并核验电气安全裕量。`
+      : "",
+  );
   const [projectPath, setProjectPath] = useState("");
   const [specPath, setSpecPath] = useState<string | undefined>(undefined);
   const [caseHint, setCaseHint] = useState<string | undefined>("case-01");
@@ -78,6 +137,7 @@ export function App() {
 
   const sseRef = useRef<EventSource | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const autoAttachedRef = useRef(false);
 
   const fetchBootstrap = useCallback(async () => {
     const resp = await fetch("/api/v1/bootstrap");
@@ -358,7 +418,7 @@ export function App() {
     await fetchConversationDetail(data.conversation.conversation_id, true);
   }
 
-  async function handleAttachLiveEda() {
+  const handleAttachLiveEda = useCallback(async () => {
     setAttachingLiveEda(true);
     setHighlightMessage(null);
     try {
@@ -382,15 +442,55 @@ export function App() {
         setHighlightMessage(`直连失败：${err.error ?? resp.statusText}`);
         return;
       }
-      const data = (await resp.json()) as { conversation: ConversationSummary };
+      const data = (await resp.json()) as {
+        conversation: ConversationSummary;
+        isEmptyCanvas?: boolean;
+        bomPartsCount?: number;
+      };
+      const isEmpty = Boolean(data.isEmptyCanvas || data.bomPartsCount === 0);
       setNav("chat");
       setActiveConvId(data.conversation.conversation_id);
-      await fetchConversationDetail(data.conversation.conversation_id, true);
-      setDocOpen(true);
+      await fetchConversationDetail(
+        data.conversation.conversation_id,
+        !isEmpty && !initialQuery.embedMode,
+      );
+      if (isEmpty) {
+        setDocOpen(false);
+      } else if (!initialQuery.embedMode) {
+        setDocOpen(true);
+      }
     } finally {
       setAttachingLiveEda(false);
     }
-  }
+  }, [
+    baseUrlOverride,
+    effort,
+    fetchConversationDetail,
+    initialQuery.embedMode,
+    liveEdaStatus?.preferredUserSessionId,
+    modelOverride,
+    sessionApiKey,
+    vendor,
+  ]);
+
+  useEffect(() => {
+    if (
+      initialQuery.embedMode &&
+      initialQuery.autoAttach &&
+      !initialQuery.selected &&
+      !autoAttachedRef.current &&
+      liveEdaStatus?.preferredUserSessionId
+    ) {
+      autoAttachedRef.current = true;
+      void handleAttachLiveEda();
+    }
+  }, [
+    handleAttachLiveEda,
+    initialQuery.autoAttach,
+    initialQuery.embedMode,
+    initialQuery.selected,
+    liveEdaStatus?.preferredUserSessionId,
+  ]);
 
   async function handleHighlightLiveCanvas(
     items: Array<{ designator: string; level: "error" | "warn" | "info" }>,
@@ -517,11 +617,28 @@ export function App() {
   }
 
   const runById = new Map(runs.map((r) => [r.run_id, r]));
+  const embedMode = initialQuery.embedMode;
+  const liveUserSession = liveEdaStatus?.sessions.find(
+    (s) => s.sessionId === liveEdaStatus.preferredUserSessionId,
+  );
+  const liveWindowTitle = liveUserSession?.title
+    ? liveUserSession.title.split("|")[0].trim()
+    : null;
+  const allStarters = boot?.starters ?? [];
+  const primaryStarters = allStarters.filter((s) => PRIMARY_STARTER_IDS.has(s.id));
+  const secondaryStarters = allStarters.filter((s) => !PRIMARY_STARTER_IDS.has(s.id));
+  const visibleStarters =
+    showAllStarters || primaryStarters.length === 0 ? allStarters : primaryStarters;
+  const { pills: contextualFollowups, isLiveEmptyCanvas } = computeContextualFollowups(
+    activeConv,
+    artifacts,
+  );
 
   return (
-    <div className="mii-app">
-      {/* 1. Left Collapsible MiiMiao Sidebar */}
-      <aside className={`mii-sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
+    <div className={`mii-app ${embedMode ? "embed-mode" : ""}`}>
+      {/* 1. Left Collapsible MiiMiao Sidebar (hidden in JLCEDA ?embed=eda side panel) */}
+      {!embedMode && (
+        <aside className={`mii-sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
         <div className="sidebar-top">
           {!sidebarCollapsed && (
             <div className="sidebar-brand">
@@ -647,10 +764,54 @@ export function App() {
             </button>
           </div>
         )}
-      </aside>
+        </aside>
+      )}
 
       {/* 2. Center Primary Surface */}
       <main className="chat-surface">
+        {embedMode && (
+          <header className="embed-topbar">
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <div className="brand-mark" style={{ width: 22, height: 22, borderRadius: 6 }}>
+                <Cpu size={13} />
+              </div>
+              <strong style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>PCB ECO Agent</strong>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button
+                type="button"
+                className="c-chip"
+                style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                onClick={handleNewTask}
+              >
+                <Plus size={12} />
+                新建
+              </button>
+              {liveEdaStatus?.preferredUserSessionId && (
+                <button
+                  type="button"
+                  className="c-chip"
+                  style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                  disabled={attachingLiveEda}
+                  onClick={() => void handleAttachLiveEda()}
+                >
+                  <RefreshCw size={11} className={attachingLiveEda ? "spin" : undefined} />
+                  {attachingLiveEda ? "同步中" : "同步画布"}
+                </button>
+              )}
+              {artifacts.length > 0 && (
+                <button
+                  type="button"
+                  className={`c-chip ${docOpen ? "active" : ""}`}
+                  style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                  onClick={() => setDocOpen((v) => !v)}
+                >
+                  产物 ({artifacts.length})
+                </button>
+              )}
+            </div>
+          </header>
+        )}
         {nav === "ecosystem" && boot ? (
           <>
             <header className="surface-header">
@@ -686,16 +847,84 @@ export function App() {
             </div>
           </>
         ) : activeConvId === null ? (
-          /* Agent Home Surface (MiiMiao Home.tsx style) */
+          /* Agent Home Surface */
           <div className="surface-scroll">
             <div className="home-hero">
               <div className="home-greeting">
                 <h1>把 .eprj3 交给 Agent，跑完供应链齐套与改图闭环</h1>
                 <p>
-                  基于嘉立创EDA CLI 确定性工程内核 · 跨手册外围分压重算 · 计划批准与 SHA-256
-                  独立交付核对
+                  基于嘉立创EDA CLI · 跨手册分压重算 · 计划批准与 0 漂移交付核对
                 </p>
               </div>
+
+              {!embedMode && (
+                <div className="home-live-bar">
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: "50%",
+                        background: liveWindowTitle ? "#10b981" : "#a1a1aa",
+                        flexShrink: 0,
+                      }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {liveWindowTitle
+                          ? `已检测到嘉立创EDA窗口：${liveWindowTitle}`
+                          : "未检测到运行中的嘉立创EDA专业版窗口"}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
+                        {boot?.edaExtensionAvailable
+                          ? "支持浏览器直连当前画布，或导入 .eext 插件直接在嘉立创EDA软件内呼出侧栏"
+                          : "支持直接连接本地打开的嘉立创EDA专业版窗口或加载下方 .eprj3 示例"}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    {liveWindowTitle && (
+                      <button
+                        type="button"
+                        className="plan-btn plan-btn-primary"
+                        style={{
+                          fontSize: 12,
+                          padding: "6px 12px",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          whiteSpace: "nowrap",
+                        }}
+                        disabled={attachingLiveEda}
+                        onClick={() => void handleAttachLiveEda()}
+                      >
+                        <Link2 size={13} />
+                        {attachingLiveEda ? "正在直连..." : "一键直连当前窗口"}
+                      </button>
+                    )}
+                    {boot?.edaExtensionAvailable && boot.edaExtensionDownloadUrl && (
+                      <a
+                        href={boot.edaExtensionDownloadUrl}
+                        download="pcb-eco-agent_v0.1.0.eext"
+                        className="plan-btn"
+                        style={{
+                          textDecoration: "none",
+                          fontSize: 12,
+                          padding: "6px 11px",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          whiteSpace: "nowrap",
+                        }}
+                        title="在嘉立创EDA 设置 → 扩展 → 扩展管理器 → 导入此 .eext 文件"
+                      >
+                        <Download size={13} />
+                        下载嘉立创插件 (.eext)
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <ComposerDock
                 prompt={prompt}
@@ -730,6 +959,7 @@ export function App() {
                 liveEdaStatus={liveEdaStatus}
                 attachingLiveEda={attachingLiveEda}
                 onAttachLiveEda={() => void handleAttachLiveEda()}
+                compactEmbed={embedMode}
                 frozenTools={boot?.frozenMcpTools ?? []}
                 starters={boot?.starters ?? []}
                 datasheetImage={datasheetImage}
@@ -741,11 +971,23 @@ export function App() {
 
               <div>
                 <div className="starter-section-title">
-                  <span>典型硬件供应链与异常门禁实测场景（点击直接发起 Agent Run）</span>
-                  <span className="mono">4 正常 + 2 异常边界</span>
+                  <span>{embedMode ? "快捷实测场景" : "典型工程实战场景（点击直接发起）"}</span>
+                  {secondaryStarters.length > 0 && (
+                    <button
+                      type="button"
+                      className="c-chip"
+                      style={{ height: 24, padding: "0 9px", fontSize: 11 }}
+                      onClick={() => setShowAllStarters((v) => !v)}
+                    >
+                      {showAllStarters
+                        ? "收起进阶/异常场景"
+                        : `展开更多多变体与异常门禁 (${secondaryStarters.length})`}
+                      {showAllStarters ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                  )}
                 </div>
                 <div className="starter-grid">
-                  {(boot?.starters ?? []).map((s) => {
+                  {visibleStarters.map((s) => {
                     const isErr = s.id === "case-04" || s.id === "case-05";
                     return (
                       <button
@@ -769,40 +1011,58 @@ export function App() {
         ) : (
           /* Active Interleaved Harness Conversation Surface */
           <>
-            <header className="surface-header">
-              <div className="surface-header-title">
-                <span>{activeConv?.title ?? "硬件 ECO 任务"}</span>
-                {activeConv?.projectPath && (
-                  <span className="pill mono" title={activeConv.projectPath}>
-                    {activeConv.projectPath.startsWith("live-eda://")
-                      ? `⚡ ${activeConv.projectPath.split("/").slice(-1)[0]}`
-                      : activeConv.projectPath.split("/").slice(-2).join("/")}
-                  </span>
-                )}
-              </div>
+            {!embedMode && (
+              <header className="surface-header">
+                <div className="surface-header-title">
+                  <span>{activeConv?.title ?? "硬件 ECO 任务"}</span>
+                  {activeConv?.projectPath && (
+                    <span className="pill mono" title={activeConv.projectPath}>
+                      {activeConv.projectPath.startsWith("live-eda://")
+                        ? `⚡ ${activeConv.projectPath.split("/").slice(-1)[0]}`
+                        : activeConv.projectPath.split("/").slice(-2).join("/")}
+                    </span>
+                  )}
+                </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <button
-                  type="button"
-                  className="c-chip"
-                  onClick={() => void handleForkConversation()}
-                  title="Pi 树形会话分支：从当前状态派生独立分支探索另一套硬件变体方案"
-                >
-                  <GitBranch size={13} />
-                  派生分支
-                </button>
-                {artifacts.length > 0 && !docOpen && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div className="dual-pill" title="切换极简视图与工程师专业审计视图">
+                    <button
+                      type="button"
+                      className={viewMode === "maker" ? "active" : ""}
+                      onClick={() => setViewMode("maker")}
+                    >
+                      极简视图
+                    </button>
+                    <button
+                      type="button"
+                      className={viewMode === "engineer" ? "active" : ""}
+                      onClick={() => setViewMode("engineer")}
+                    >
+                      专业审计
+                    </button>
+                  </div>
                   <button
                     type="button"
                     className="c-chip"
-                    onClick={() => setDocOpen(true)}
+                    onClick={() => void handleForkConversation()}
+                    title="Pi 树形会话分支：从当前状态派生独立分支探索另一套硬件变体方案"
                   >
-                    <PanelRightOpen size={14} />
-                    产物侧栏 ({artifacts.length})
+                    <GitBranch size={13} />
+                    派生分支
                   </button>
-                )}
-              </div>
-            </header>
+                  {artifacts.length > 0 && !docOpen && (
+                    <button
+                      type="button"
+                      className="c-chip"
+                      onClick={() => setDocOpen(true)}
+                    >
+                      <PanelRightOpen size={14} />
+                      产物侧栏 ({artifacts.length})
+                    </button>
+                  )}
+                </div>
+              </header>
+            )}
 
             <div className="surface-scroll">
               <div className="center-col msg-list">
@@ -822,6 +1082,8 @@ export function App() {
                         run={linkedRun}
                         artifacts={artifacts}
                         selectedArtifactId={selectedArtifact?.artifact_id}
+                        viewMode={viewMode}
+                        docOpen={docOpen}
                         onSelectArtifact={(art) => {
                           setSelectedArtifact(art);
                           setDocOpen(true);
@@ -849,6 +1111,8 @@ export function App() {
                       run={r}
                       artifacts={artifacts}
                       selectedArtifactId={selectedArtifact?.artifact_id}
+                      viewMode={viewMode}
+                      docOpen={docOpen}
                       onSelectArtifact={(art) => {
                         setSelectedArtifact(art);
                         setDocOpen(true);
@@ -864,21 +1128,34 @@ export function App() {
             </div>
 
             <div className="composer-dock">
-              <div className="center-col">
-                <div className="followup-row">
-                  {FOLLOWUP_SUGGESTIONS.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      className="followup-pill"
-                      disabled={busy}
-                      onClick={() => void startOrSendPrompt({ text: s })}
-                    >
-                      {s}
-                    </button>
-                  ))}
+              {(isLiveEmptyCanvas || contextualFollowups.length > 0) && (
+                <div className="center-col">
+                  <div className="followup-row">
+                    {isLiveEmptyCanvas
+                      ? liveEdaStatus?.preferredUserSessionId && (
+                          <button
+                            type="button"
+                            className="followup-pill"
+                            disabled={busy || attachingLiveEda}
+                            onClick={() => void handleAttachLiveEda()}
+                          >
+                            {attachingLiveEda ? "正在重新同步..." : "↻ 重新同步当前嘉立创窗口"}
+                          </button>
+                        )
+                      : contextualFollowups.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            className="followup-pill"
+                            disabled={busy}
+                            onClick={() => void startOrSendPrompt({ text: s })}
+                          >
+                            {s}
+                          </button>
+                        ))}
+                  </div>
                 </div>
-              </div>
+              )}
               <ComposerDock
                 prompt={prompt}
                 onPromptChange={setPrompt}
@@ -912,12 +1189,17 @@ export function App() {
                 liveEdaStatus={liveEdaStatus}
                 attachingLiveEda={attachingLiveEda}
                 onAttachLiveEda={() => void handleAttachLiveEda()}
+                compactEmbed={embedMode}
                 frozenTools={boot?.frozenMcpTools ?? []}
                 starters={boot?.starters ?? []}
                 datasheetImage={datasheetImage}
                 onDatasheetImageChange={setDatasheetImage}
                 disabled={busy}
-                placeholder="继续追问或调整约束（例如：改成 24V 输入、输出调到 5.0V、要求 +125℃ 宽温、仅保留只读方案...）"
+                placeholder={
+                  isLiveEmptyCanvas
+                    ? "在嘉立创放好器件后点「重新同步」，或直接输入器件需求 / 贴入手册截图..."
+                    : "继续追问或调整约束（例如：改成 24V 输入、输出调到 5.0V、要求 +125℃ 宽温...）"
+                }
                 onSubmit={() => void startOrSendPrompt({ text: prompt })}
               />
             </div>
@@ -933,6 +1215,7 @@ export function App() {
           selectedArtifact={selectedArtifact}
           latestRun={runs[runs.length - 1]}
           viewMode={viewMode}
+          compactEmbed={embedMode}
           onViewModeChange={setViewMode}
           onSelectArtifact={(art) => setSelectedArtifact(art)}
           onClose={() => setDocOpen(false)}

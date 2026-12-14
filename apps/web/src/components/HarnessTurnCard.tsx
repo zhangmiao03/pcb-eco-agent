@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -16,12 +16,15 @@ import type {
   HarnessRun,
   HarnessToolDiff,
   ToolTrace,
+  ViewMode,
 } from "../types";
 
 interface Props {
   run: HarnessRun;
   artifacts: HarnessArtifact[];
   selectedArtifactId?: string;
+  viewMode?: ViewMode;
+  docOpen?: boolean;
   onSelectArtifact: (artifact: HarnessArtifact) => void;
   onResolveApproval: (runId: string, approvalId: string, decision: ApprovalResolutionDecision) => void;
   resolvingApproval?: boolean;
@@ -188,17 +191,27 @@ export function HarnessTurnCard({
   run,
   artifacts,
   selectedArtifactId,
+  viewMode = "maker",
+  docOpen = false,
   onSelectArtifact,
   onResolveApproval,
   resolvingApproval,
   onSteerRun,
 }: Props) {
   const isLive = run.status === "queued" || run.status === "running" || run.status === "reviewing";
-  const [processOpen, setProcessOpen] = useState(true);
+  const [processOpen, setProcessOpen] = useState(isLive || viewMode === "engineer");
   const [steerInput, setSteerInput] = useState("");
   const [steeringCount, setSteeringCount] = useState(0);
   const [sendingSteer, setSendingSteer] = useState(false);
   const runArtifacts = artifacts.filter((a) => run.artifactIds.includes(a.artifact_id));
+
+  useEffect(() => {
+    if (isLive) {
+      setProcessOpen(true);
+    } else if (viewMode === "maker") {
+      setProcessOpen(false);
+    }
+  }, [isLive, viewMode]);
 
   async function submitSteer() {
     const trimmed = steerInput.trim();
@@ -361,32 +374,58 @@ export function HarnessTurnCard({
         <SimpleMarkdown text={`${run.streamingAnswerText} ▍`} />
       ) : null}
 
-      {/* 4. Clickable Artifact Delivery Cards */}
-      {runArtifacts.length > 0 && (
-        <div className="delivery-files-grid">
-          {runArtifacts.map((art) => (
+      {/* 4. Clickable Artifact Delivery Cards (deduplicated when right DocPanel is open) */}
+      {runArtifacts.length > 0 &&
+        (docOpen ? (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "6px 10px",
+              borderRadius: 8,
+              background: "#fafafa",
+              border: "1px solid var(--border-light)",
+              fontSize: 12,
+              color: "var(--ink-3)",
+            }}
+          >
+            <span>已生成 {runArtifacts.length} 份工程交付产物（已在右侧侧栏展开）</span>
             <button
-              key={art.artifact_id}
               type="button"
-              className={`delivery-file-card ${
-                selectedArtifactId === art.artifact_id ? "active" : ""
-              }`}
-              onClick={() => onSelectArtifact(art)}
+              className="c-chip"
+              style={{ height: 24, fontSize: 11, padding: "0 8px" }}
+              onClick={() => onSelectArtifact(runArtifacts[runArtifacts.length - 1])}
             >
-              <div className="delivery-file-icon">
-                <FileText size={17} />
-              </div>
-              <div className="delivery-file-info">
-                <div className="delivery-file-title">{art.title}</div>
-                <div className="delivery-file-sub">{art.summary}</div>
-              </div>
-              <span style={{ fontSize: 12, color: "var(--ink-3)" }}>查看 ›</span>
+              定位最新产物
             </button>
-          ))}
-        </div>
-      )}
+          </div>
+        ) : (
+          <div className="delivery-files-grid">
+            {runArtifacts.map((art) => (
+              <button
+                key={art.artifact_id}
+                type="button"
+                className={`delivery-file-card ${
+                  selectedArtifactId === art.artifact_id ? "active" : ""
+                }`}
+                onClick={() => onSelectArtifact(art)}
+              >
+                <div className="delivery-file-icon">
+                  <FileText size={17} />
+                </div>
+                <div className="delivery-file-info">
+                  <div className="delivery-file-title">{art.title}</div>
+                  <div className="delivery-file-sub">{art.summary}</div>
+                </div>
+                <span style={{ fontSize: 12, color: "var(--ink-3)" }}>查看 ›</span>
+              </button>
+            ))}
+          </div>
+        ))}
 
-      {/* 5. MiiMiao Independent DeliveryCheckReceipt (HardwareAudit/v1) */}
+      {/* 5. Independent DeliveryCheckReceipt (simplified in maker view) */}
       {run.auditReceipt && (
         <details className={`delivery-check-receipt ${run.auditReceipt.status}`}>
           <summary>
@@ -396,9 +435,11 @@ export function HarnessTurnCard({
               <CircleAlert size={16} color="var(--danger)" />
             )}
             <span>{run.auditReceipt.summaryTitle}</span>
-            <span className="delivery-receipt-meta mono">
-              {run.auditReceipt.contract} · SHA {run.auditReceipt.boundProjectSha256.slice(0, 10)}
-            </span>
+            {viewMode === "engineer" && (
+              <span className="delivery-receipt-meta mono">
+                {run.auditReceipt.contract} · SHA {run.auditReceipt.boundProjectSha256.slice(0, 10)}
+              </span>
+            )}
             {run.auditReceipt.repairedOrRolledBackNote && (
               <span className="delivery-receipt-meta">
                 {run.auditReceipt.repairedOrRolledBackNote}
@@ -431,8 +472,8 @@ export function HarnessTurnCard({
         </details>
       )}
 
-      {/* 6. Server-recorded TaskReceipt Line */}
-      {run.timing.totalMs > 0 && (
+      {/* 6. Server-recorded TaskReceipt Telemetry (Engineer view only) */}
+      {viewMode === "engineer" && run.timing.totalMs > 0 && (
         <div className="task-receipt-line mono">
           <span>准备 {run.timing.prepareMs}ms</span>
           <span>·</span>

@@ -1,0 +1,112 @@
+{
+  "name": "pcb-eco-agent",
+  "uuid": "9cb8e2514bc74a09a6444a4b3618c201",
+  "displayName": "PCB ECO Agent · 供应链齐套与改图助手",
+  "description": "面向嘉立创EDA专业版的供应链基础库降本、缺货芯片非P2P跨型号重构与一键投产下单 Agent 侧栏助手",
+  "version": "0.1.0",
+  "publisher": "zhangmiao03",
+  "engines": {
+    "eda": "^3.2.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhangmiao03/pcb-eco-agent"
+  },
+  "categories": "Other",
+  "keywords": ["AI", "Agent", "BOM", "ECO", "SMT"],
+  "images": {
+    "logo": "./images/logo.png"
+  },
+  "homepage": "https://github.com/zhangmiao03/pcb-eco-agent",
+  "bugs": "https://github.com/zhangmiao03/pcb-eco-agent/issues",
+  "activationEvents": {},
+  "entry": "./dist/index",
+  "dependentExtensions": {},
+  "headerMenus": {
+    "home": [
+      {
+        "id": "pcbEcoAgentMenu_home",
+        "title": "PCB ECO Agent",
+        "menuItems": [
+          {
+            "id": "pcbEcoOpen_home",
+            "title": "打开 AI 侧栏工作台",
+            "registerFn": "openAgentPanel"
+          },
+          {
+            "id": "pcbEcoInspect_home",
+            "title": "直连诊断当前打开窗口",
+            "registerFn": "inspectSelectedOnCanvas"
+          },
+          {
+            "id": "pcbEcoClear_home",
+            "title": "清除画布高亮标记",
+            "registerFn": "clearEcoMarkers"
+          },
+          {
+            "id": "pcbEcoAbout_home",
+            "title": "关于 PCB ECO Agent",
+            "registerFn": "aboutPcbEcoAgent"
+          }
+        ]
+      }
+    ],
+    "sch": [
+      {
+        "id": "pcbEcoAgentMenu_sch",
+        "title": "PCB ECO Agent",
+        "menuItems": [
+          {
+            "id": "pcbEcoOpen_sch",
+            "title": "打开 AI 侧栏工作台",
+            "registerFn": "openAgentPanel"
+          },
+          {
+            "id": "pcbEcoInspect_sch",
+            "title": "诊断选中器件 / 当前画布",
+            "registerFn": "inspectSelectedOnCanvas"
+          },
+          {
+            "id": "pcbEcoClear_sch",
+            "title": "清除画布高亮标记",
+            "registerFn": "clearEcoMarkers"
+          },
+          {
+            "id": "pcbEcoAbout_sch",
+            "title": "关于 PCB ECO Agent",
+            "registerFn": "aboutPcbEcoAgent"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "pcbEcoAgentMenu_pcb",
+        "title": "PCB ECO Agent",
+        "menuItems": [
+          {
+            "id": "pcbEcoOpen_pcb",
+            "title": "打开 AI 侧栏工作台",
+            "registerFn": "openAgentPanel"
+          },
+          {
+            "id": "pcbEcoInspect_pcb",
+            "title": "诊断选中器件 / 当前画布",
+            "registerFn": "inspectSelectedOnCanvas"
+          },
+          {
+            "id": "pcbEcoClear_pcb",
+            "title": "清除画布高亮标记",
+            "registerFn": "clearEcoMarkers"
+          },
+          {
+            "id": "pcbEcoAbout_pcb",
+            "title": "关于 PCB ECO Agent",
+            "registerFn": "aboutPcbEcoAgent"
+          }
+        ]
+      }
+    ]
+  }
+}
