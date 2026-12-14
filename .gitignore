@@ -12,3 +12,4 @@ coverage/
 tmp/
 *.eprj2.bak
 .eco-snapshots/
+.workbench-runs/

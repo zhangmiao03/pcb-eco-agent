@@ -18,6 +18,7 @@ import {
   formatMultiVariantMarkdown,
   readEprj3Project,
 } from "@pcb-eco/eda-bridge";
+import { startWorkbenchServer } from "./workbench-server.js";
 
 export const CLI_NAME = "pcb-eco";
 
@@ -29,6 +30,7 @@ Usage:
   pcb-eco apply    --project <eprj3-dir-or-file> --out-project <dir> [options]
   pcb-eco eco-l2   --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
   pcb-eco derive   --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
+  pcb-eco serve    [--port 3180] [--host 127.0.0.1]
 
 Options:
   --project <path>        Target .eprj3 folder or manifest file (required)
@@ -267,6 +269,12 @@ async function main(): Promise<void> {
   }
   if (command === "derive") {
     await runDerive(flags);
+    return;
+  }
+  if (command === "serve") {
+    const port = typeof flags.port === "string" ? Number(flags.port) : 3180;
+    const host = typeof flags.host === "string" ? flags.host : "127.0.0.1";
+    await startWorkbenchServer({ port, host });
     return;
   }
   throw new Error(`Unknown command: ${command}. Run 'pcb-eco --help' for usage.`);

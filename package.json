@@ -14,7 +14,8 @@
     "test": "pnpm -r --if-present test",
     "probe:eda": "node scripts/probe-lceda.mjs",
     "pcb-eco": "node packages/cli/dist/index.js",
-    "mcp": "node packages/mcp-server/dist/index.js"
+    "mcp": "node packages/mcp-server/dist/index.js",
+    "workbench": "node packages/cli/dist/index.js serve"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
