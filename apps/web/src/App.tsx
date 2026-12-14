@@ -53,6 +53,8 @@ export function App() {
   const [caseHint, setCaseHint] = useState<string | undefined>("case-01");
   const [executionPolicy, setExecutionPolicy] = useState<HarnessExecutionPolicy>("plan_approval");
   const [vendor, setVendor] = useState<string>("deterministic");
+  const [modelOverride, setModelOverride] = useState<string>("");
+  const [baseUrlOverride, setBaseUrlOverride] = useState<string>("");
   const [sessionApiKey, setSessionApiKey] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [resolvingApproval, setResolvingApproval] = useState(false);
@@ -66,6 +68,12 @@ export function App() {
     const data = (await resp.json()) as BootstrapPayload;
     setBoot(data);
     setProjectPath((prev) => prev || data.starters[0]?.projectPath || "");
+    // Auto-default to the first configured live LLM vendor (e.g. DeepSeek) when available
+    setVendor((prev) => {
+      if (prev !== "deterministic") return prev;
+      const readyVendor = data.vendors.find((v) => v.apiKeyConfigured);
+      return readyVendor ? readyVendor.id : prev;
+    });
   }, []);
 
   const fetchConversationDetail = useCallback(
@@ -187,6 +195,8 @@ export function App() {
             specPath: targetSpec,
             caseHint: targetHint,
             vendor,
+            model: modelOverride.trim() || undefined,
+            baseUrl: baseUrlOverride.trim() || undefined,
             sessionApiKey: sessionApiKey || undefined,
             executionPolicy,
           }),
@@ -441,7 +451,15 @@ export function App() {
                 executionPolicy={executionPolicy}
                 onExecutionPolicyChange={setExecutionPolicy}
                 vendor={vendor}
-                onVendorChange={setVendor}
+                onVendorChange={(v) => {
+                  setVendor(v);
+                  setModelOverride("");
+                  setBaseUrlOverride("");
+                }}
+                modelOverride={modelOverride}
+                onModelOverrideChange={setModelOverride}
+                baseUrlOverride={baseUrlOverride}
+                onBaseUrlOverrideChange={setBaseUrlOverride}
                 sessionApiKey={sessionApiKey}
                 onSessionApiKeyChange={setSessionApiKey}
                 vendors={boot?.vendors ?? []}
@@ -590,7 +608,15 @@ export function App() {
                 executionPolicy={executionPolicy}
                 onExecutionPolicyChange={setExecutionPolicy}
                 vendor={vendor}
-                onVendorChange={setVendor}
+                onVendorChange={(v) => {
+                  setVendor(v);
+                  setModelOverride("");
+                  setBaseUrlOverride("");
+                }}
+                modelOverride={modelOverride}
+                onModelOverrideChange={setModelOverride}
+                baseUrlOverride={baseUrlOverride}
+                onBaseUrlOverrideChange={setBaseUrlOverride}
                 sessionApiKey={sessionApiKey}
                 onSessionApiKeyChange={setSessionApiKey}
                 vendors={boot?.vendors ?? []}

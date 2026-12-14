@@ -327,7 +327,16 @@ export function HarnessTurnCard({
           <span>·</span>
           <span>总计 {run.timing.totalMs}ms</span>
           <span>·</span>
-          <span>模型: {run.modelUsed}</span>
+          <span>
+            模型: {run.modelUsed}
+            {run.executionMode === "llm_react_loop" ? " (ReAct Tool-Calling)" : ""}
+          </span>
+          {run.usage?.totalTokens ? (
+            <>
+              <span>·</span>
+              <span>{run.usage.totalTokens} tokens</span>
+            </>
+          ) : null}
         </div>
       )}
     </div>

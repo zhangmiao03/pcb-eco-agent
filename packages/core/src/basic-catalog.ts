@@ -25,6 +25,7 @@ export const VERIFIED_BASIC_CATALOG: BasicCatalogEntry[] = [
   { lcscId: "C23140", name: "0603WAF330JT5E", kind: "resistor", footprint: "0603", displayValue: "33Ω", valueBase: 33, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C23182", name: "0603WAF470JT5E", kind: "resistor", footprint: "0603", displayValue: "47Ω", valueBase: 47, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C22775", name: "0603WAF1000T5E", kind: "resistor", footprint: "0603", displayValue: "100Ω", valueBase: 100, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22808", name: "0603WAF1500T5E", kind: "resistor", footprint: "0603", displayValue: "150Ω", valueBase: 150, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C22962", name: "0603WAF2200T5E", kind: "resistor", footprint: "0603", displayValue: "220Ω", valueBase: 220, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C21190", name: "0603WAF1001T5E", kind: "resistor", footprint: "0603", displayValue: "1kΩ", valueBase: 1_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C22843", name: "0603WAF1501T5E", kind: "resistor", footprint: "0603", displayValue: "1.5kΩ", valueBase: 1_500, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
@@ -41,8 +42,10 @@ export const VERIFIED_BASIC_CATALOG: BasicCatalogEntry[] = [
   { lcscId: "C22984", name: "0603WAF3002T5E", kind: "resistor", footprint: "0603", displayValue: "30kΩ", valueBase: 30_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C4216", name: "0603WAF3302T5E", kind: "resistor", footprint: "0603", displayValue: "33kΩ", valueBase: 33_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C25819", name: "0603WAF4702T5E", kind: "resistor", footprint: "0603", displayValue: "47kΩ", valueBase: 47_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C23184", name: "0603WAF4992T5E", kind: "resistor", footprint: "0603", displayValue: "49.9kΩ", valueBase: 49_900, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C25803", name: "0603WAF1003T5E", kind: "resistor", footprint: "0603", displayValue: "100kΩ", valueBase: 100_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C22807", name: "0603WAF1503T5E", kind: "resistor", footprint: "0603", displayValue: "150kΩ", valueBase: 150_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22961", name: "0603WAF2203T5E", kind: "resistor", footprint: "0603", displayValue: "220kΩ", valueBase: 220_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C22935", name: "0603WAF1004T5E", kind: "resistor", footprint: "0603", displayValue: "1MΩ", valueBase: 1_000_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
 
   // 0402 Resistors (UNI-ROYAL Basic Parts)

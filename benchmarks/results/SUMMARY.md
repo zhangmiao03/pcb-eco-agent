@@ -1,6 +1,6 @@
 # eco-bench 全球 10 家模型厂商同版本实测汇总
 
-> 自动生成于 `2026-12-14T05:19:48.712Z`｜共归档 **1** 份实测记录（含确定性基线）。
+> 自动生成于 `2026-12-14T10:07:46.433Z`｜共归档 **2** 份实测记录（含确定性基线）。
 
 ## 一、确定性内核基线（Zero API Key 复现）
 
@@ -17,7 +17,7 @@
 | 1 | OpenAI | `gpt-4o-mini` (待测) | — | 待配置 `OPENAI_API_KEY` | — | — | — | — | — |
 | 2 | Anthropic | `claude-3-5-sonnet-latest` (待测) | — | 待配置 `ANTHROPIC_API_KEY` | — | — | — | — | — |
 | 3 | Google | `gemini-2.5-flash` (待测) | — | 待配置 `GEMINI_API_KEY` | — | — | — | — | — |
-| 4 | DeepSeek | `deepseek-chat` (待测) | — | 待配置 `DEEPSEEK_API_KEY` | — | — | — | — | — |
+| 4 | DeepSeek | `deepseek-chat` | `cdb1b38` | ✅ **5/5** | ✅ 6/6 | `0.8264%` | 100% | 862 ms | `deepseek.json` |
 | 5 | 阿里云（通义千问 Qwen） | `qwen-plus` (待测) | — | 待配置 `DASHSCOPE_API_KEY` | — | — | — | — | — |
 | 6 | 智谱 AI（GLM） | `glm-4-plus` (待测) | — | 待配置 `ZHIPU_API_KEY` | — | — | — | — | — |
 | 7 | 月之暗面（Kimi） | `moonshot-v1-8k` (待测) | — | 待配置 `MOONSHOT_API_KEY` | — | — | — | — | — |

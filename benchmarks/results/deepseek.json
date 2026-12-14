@@ -1,0 +1,84 @@
+{
+  "vendor": "deepseek",
+  "displayName": "DeepSeek",
+  "model": "deepseek-chat",
+  "protocol": "openai-compatible",
+  "runAt": "2026-12-14T10:07:46.432Z",
+  "version": "0.1.0",
+  "gitCommit": "cdb1b38",
+  "liveEdaMode": false,
+  "passedCases": 5,
+  "totalCases": 5,
+  "dividerErrorPct": 0.8264,
+  "pinMappingExactMatch": true,
+  "guardrailPrecisionPct": 100,
+  "avgLatencyMs": 862,
+  "reproduceCommand": "pnpm pcb-eco bench --vendor deepseek",
+  "caseResults": [
+    {
+      "caseId": "case-01",
+      "name": "SMT 基础库降本与耐压防降级门禁",
+      "passed": true,
+      "latencyMs": 41,
+      "liveEdaExecuted": false,
+      "assertions": [
+        "BOM=22",
+        "L1_safe=17",
+        "100V_guardrail=PASS",
+        "3way=22/22/22",
+        "drift=0mil"
+      ],
+      "note": "22 颗 BOM 诊断通过，可安全收敛 17 颗，100V 电容拦截正常，锁定 6 颗 0 漂移"
+    },
+    {
+      "caseId": "case-02",
+      "name": "电源芯片非 Pin-to-Pin 跨型号重构与分压重算",
+      "passed": true,
+      "latencyMs": 1903,
+      "liveEdaExecuted": false,
+      "assertions": [
+        "approved=true",
+        "pin_map=6/6_exact",
+        "divider=C25803/C31850(0.8264%)",
+        "persisted_artifact=PASS"
+      ],
+      "note": "6 脚非 Pin-to-Pin 映射100% 命中，分压误差 0.8264%"
+    },
+    {
+      "caseId": "case-03",
+      "name": "同源母版双变体派生与宽温门禁分流",
+      "passed": true,
+      "latencyMs": 976,
+      "liveEdaExecuted": false,
+      "assertions": [
+        "wide_temp_125C_reject=PASS",
+        "dual_variants_3way_0drift=PASS"
+      ],
+      "note": "宽温 +125℃ 门禁拦截 +85℃ 芯片成功，双变体三端 13/13/13 且 0 mil 漂移"
+    },
+    {
+      "caseId": "case-04",
+      "name": "异常：24V 电气耐压越限硬拦截",
+      "passed": true,
+      "latencyMs": 1387,
+      "liveEdaExecuted": false,
+      "assertions": [
+        "approved=false",
+        "vin_1.2x_derating_caught=PASS"
+      ],
+      "note": "24V 工况安全门禁精准拒改（输入耐压裕量不足: 候选器件最大耐压 18V < 工况要求 24V × 1.2 (28.80V)）"
+    },
+    {
+      "caseId": "case-05",
+      "name": "异常：PCB 封装空间干涉自动回滚",
+      "passed": true,
+      "latencyMs": 2,
+      "liveEdaExecuted": false,
+      "assertions": [
+        "collision_dist=36.1mil<140mil",
+        "persisted_rollback_proof=PASS"
+      ],
+      "note": "几何禁区检出 36.1 mil < 140 mil，真机回滚实测证据完整（SHA-256 100% 未改动）"
+    }
+  ]
+}

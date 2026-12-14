@@ -531,7 +531,9 @@ export async function startWorkbenchServer(options: {
             typeof body.vendor === "string"
               ? (body.vendor as GlobalModelVendorId | "deterministic")
               : "deterministic",
-          model: typeof body.model === "string" ? body.model : undefined,
+          model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+          baseUrl:
+            typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
           sessionApiKey: typeof body.sessionApiKey === "string" ? body.sessionApiKey : undefined,
           executionPolicy:
             typeof body.executionPolicy === "string"

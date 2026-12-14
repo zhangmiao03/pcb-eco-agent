@@ -22,6 +22,10 @@ interface Props {
   onExecutionPolicyChange: (policy: HarnessExecutionPolicy) => void;
   vendor: string;
   onVendorChange: (vendor: string) => void;
+  modelOverride: string;
+  onModelOverrideChange: (model: string) => void;
+  baseUrlOverride: string;
+  onBaseUrlOverrideChange: (url: string) => void;
   sessionApiKey: string;
   onSessionApiKeyChange: (key: string) => void;
   vendors: VendorInfo[];
@@ -47,6 +51,10 @@ export function ComposerDock({
   onExecutionPolicyChange,
   vendor,
   onVendorChange,
+  modelOverride,
+  onModelOverrideChange,
+  baseUrlOverride,
+  onBaseUrlOverrideChange,
   sessionApiKey,
   onSessionApiKeyChange,
   vendors,
@@ -221,15 +229,33 @@ export function ComposerDock({
             })}
           </div>
           {vendor !== "deterministic" && (
-            <div style={{ borderTop: "1px solid var(--border-light)", paddingTop: 8 }}>
-              <div style={{ fontSize: 11.5, color: "var(--ink-3)", marginBottom: 4 }}>
-                当前会话临时 API Key（仅内存使用，不落盘）：
+            <div style={{ borderTop: "1px solid var(--border-light)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
+                协议：<span className="mono">{selectedVendorObj?.protocol}</span> · 可覆盖模型/网关或填临时密钥（不落盘）：
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                <input
+                  className="input mono"
+                  placeholder={`模型 (默认 ${selectedVendorObj?.defaultModel ?? ""})`}
+                  value={modelOverride}
+                  onChange={(e) => onModelOverrideChange(e.target.value)}
+                />
+                <input
+                  className="input mono"
+                  placeholder={`Base URL (默认官方网关)`}
+                  value={baseUrlOverride}
+                  onChange={(e) => onBaseUrlOverrideChange(e.target.value)}
+                />
               </div>
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   type="password"
                   className="input mono"
-                  placeholder={`填入 ${selectedVendorObj?.envApiKey ?? "API_KEY"}...`}
+                  placeholder={
+                    selectedVendorObj?.apiKeyConfigured
+                      ? `${selectedVendorObj.envApiKey} 已在服务端就绪（留空复用）`
+                      : `填入 ${selectedVendorObj?.envApiKey ?? "API_KEY"}...`
+                  }
                   value={sessionApiKey}
                   onChange={(e) => onSessionApiKeyChange(e.target.value)}
                 />

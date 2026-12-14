@@ -268,7 +268,13 @@ export interface HarnessRun {
   caseHint?: string;
   vendor: string;
   modelUsed: string;
+  executionMode?: "llm_react_loop" | "deterministic_state_machine";
   executionPolicy: HarnessExecutionPolicy;
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+  };
   parsedIntent: {
     intent: string;
     targetProfile: string;

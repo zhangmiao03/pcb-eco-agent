@@ -1,6 +1,9 @@
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import type { InvokeVendorTurnParams, UnifiedTurnResponse } from "@pcb-eco/core";
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -20,9 +23,9 @@ async function waitForStatus(
   throw new Error(`Timeout waiting for run ${runId} to hit ${targets.join(",")}`);
 }
 
-describe("PcbEcoHarnessEngine lifecycle (Plan -> Approval Pause/Resume -> SHA-256 Audit)", () => {
+describe("PcbEcoHarnessEngine lifecycle (Dual-Track: Deterministic + 10-Vendor ReAct Tool-Calling)", () => {
   it("pauses at waiting_approval for L1 costdown, resumes upon approval, and binds HardwareAudit/v1", async () => {
-    const engine = new PcbEcoHarnessEngine();
+    const engine = new PcbEcoHarnessEngine({ persistPath: null });
     const conv = engine.createConversation({
       projectPath: resolve(REPO_ROOT, "benchmarks/cases/case-01-smt-basic-costdown/project"),
       caseHint: "case-01",
@@ -51,7 +54,7 @@ describe("PcbEcoHarnessEngine lifecycle (Plan -> Approval Pause/Resume -> SHA-25
   });
 
   it("handles multi-turn 24V follow-up in same conversation and blocks via deterministic guardrail", async () => {
-    const engine = new PcbEcoHarnessEngine();
+    const engine = new PcbEcoHarnessEngine({ persistPath: null });
     const conv = engine.createConversation({
       projectPath: resolve(REPO_ROOT, "benchmarks/cases/case-02-power-non-p2p-eco/project"),
       specPath: resolve(REPO_ROOT, "benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json"),
@@ -68,5 +71,74 @@ describe("PcbEcoHarnessEngine lifecycle (Plan -> Approval Pause/Resume -> SHA-25
     expect(blocked.auditReceipt?.status).toBe("blocked");
     expect(blocked.finalAnswerMarkdown).toContain("18V");
     expect(blocked.finalAnswerMarkdown).toContain("SHA-256 100% 零改动");
+  });
+
+  it("runs multi-turn LLM ReAct Tool-Calling loop, intercepts write tools for approval, and persists sessions", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "pcb-eco-persist-"));
+    const persistFile = join(tmpDir, "sessions.json");
+    let turnCount = 0;
+
+    const stubInvoker = async (_params: InvokeVendorTurnParams): Promise<UnifiedTurnResponse> => {
+      turnCount++;
+      if (turnCount === 1) {
+        return {
+          vendor: "deepseek",
+          modelUsed: "deepseek-chat",
+          protocol: "openai-compatible",
+          assistantText: "",
+          toolCalls: [
+            { id: "tc_1", name: "eco_diagnose_eprj3", arguments: { target: "smt-costdown", nominalRailVoltageV: 5 } },
+            { id: "tc_2", name: "eco_solve_feedback_divider", arguments: { targetVoutV: 5.0, vrefV: 0.6, footprint: "0603" } },
+          ],
+          finishReason: "tool_calls",
+          usage: { promptTokens: 200, completionTokens: 40, totalTokens: 240 },
+        };
+      }
+      return {
+        vendor: "deepseek",
+        modelUsed: "deepseek-chat",
+        protocol: "openai-compatible",
+        assistantText: "已通过工具完成 BOM 诊断（22 颗器件）并重算 5.0V 立创基础库分压电阻。",
+        toolCalls: [],
+        finishReason: "stop",
+        usage: { promptTokens: 400, completionTokens: 60, totalTokens: 460 },
+      };
+    };
+
+    try {
+      const engine = new PcbEcoHarnessEngine({
+        persistPath: persistFile,
+        turnInvoker: stubInvoker,
+      });
+      const conv = engine.createConversation({
+        projectPath: resolve(REPO_ROOT, "benchmarks/cases/case-01-smt-basic-costdown/project"),
+        caseHint: "case-01",
+      });
+
+      const { run } = await engine.submitMessage({
+        conversationId: conv.conversation_id,
+        prompt: "帮我诊断一下这个工程的 BOM，顺便算一组 5.0V 输出的基础库分压电阻",
+        vendor: "deepseek",
+        sessionApiKey: "sk-unit-test-only",
+        executionPolicy: "plan_approval",
+      });
+
+      const done = await waitForStatus(engine, run.run_id, ["completed"]);
+      expect(done.executionMode).toBe("llm_react_loop");
+      expect(done.tools.map((t) => t.tool_name)).toEqual([
+        "eco_diagnose_eprj3",
+        "eco_solve_feedback_divider",
+      ]);
+      expect(done.usage?.totalTokens).toBe(700);
+      expect(done.auditReceipt?.status).toBe("passed");
+
+      // Reload from disk in a fresh engine instance and verify session restored without losing history
+      const reloaded = new PcbEcoHarnessEngine({ persistPath: persistFile });
+      const restored = reloaded.getConversation(conv.conversation_id);
+      expect(restored?.conversation.messages.length).toBe(2);
+      expect(restored?.runs[0].usage?.totalTokens).toBe(700);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
