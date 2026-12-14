@@ -1,0 +1,126 @@
+{
+  "designator": "U1",
+  "circuitMaxVinV": 12,
+  "circuitTargetVoutV": 3.3,
+  "circuitMaxIoutA": 2,
+  "requiredTempMinC": -40,
+  "requiredTempMaxC": 85,
+  "fbTopDesignator": "R1",
+  "fbBottomDesignator": "R2",
+  "fbFootprint": "0603",
+  "existingPinNets": {
+    "1": "BST_NODE",
+    "2": "+12V_IN",
+    "3": "BUCK_EN",
+    "5": "BUCK_FB",
+    "7": "GND",
+    "8": "SW_NODE"
+  },
+  "oldChip": {
+    "partName": "TPS54331DR",
+    "lcscId": "C9865",
+    "manufacturer": "TI(德州仪器)",
+    "footprint": "SOIC-8",
+    "vinMinV": 3.5,
+    "vinMaxV": 28,
+    "ioutMaxA": 3,
+    "vrefV": 0.8,
+    "tempMinC": -40,
+    "tempMaxC": 125,
+    "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/tps54331.pdf",
+    "pins": [
+      {
+        "pinNumber": "1",
+        "pinName": "BOOT",
+        "role": "BOOT"
+      },
+      {
+        "pinNumber": "2",
+        "pinName": "VIN",
+        "role": "VIN"
+      },
+      {
+        "pinNumber": "3",
+        "pinName": "EN",
+        "role": "EN"
+      },
+      {
+        "pinNumber": "4",
+        "pinName": "SS",
+        "role": "SS"
+      },
+      {
+        "pinNumber": "5",
+        "pinName": "VSENSE",
+        "role": "VSENSE"
+      },
+      {
+        "pinNumber": "6",
+        "pinName": "COMP",
+        "role": "COMP"
+      },
+      {
+        "pinNumber": "7",
+        "pinName": "GND",
+        "role": "GND"
+      },
+      {
+        "pinNumber": "8",
+        "pinName": "PH",
+        "role": "PH"
+      }
+    ]
+  },
+  "candidateChip": {
+    "partName": "SY8113BADC",
+    "lcscId": "C78989",
+    "manufacturer": "Silergy(矽力杰)",
+    "footprint": "TSOT-23-6",
+    "vinMinV": 4.5,
+    "vinMaxV": 18,
+    "ioutMaxA": 3,
+    "vrefV": 0.6,
+    "tempMinC": -40,
+    "tempMaxC": 85,
+    "datasheetUrl": "https://item.szlcsc.com/datasheet/SY8113BADC/80126.html",
+    "pins": [
+      {
+        "pinNumber": "1",
+        "pinName": "BS",
+        "role": "BS"
+      },
+      {
+        "pinNumber": "2",
+        "pinName": "GND",
+        "role": "GND"
+      },
+      {
+        "pinNumber": "3",
+        "pinName": "FB",
+        "role": "FB"
+      },
+      {
+        "pinNumber": "4",
+        "pinName": "EN",
+        "role": "EN"
+      },
+      {
+        "pinNumber": "6",
+        "pinName": "LX",
+        "role": "LX"
+      },
+      {
+        "pinNumber": "5",
+        "pinName": "IN",
+        "role": "IN"
+      }
+    ]
+  },
+  "lockedDesignators": [
+    "U2",
+    "LED1",
+    "R6",
+    "C4",
+    "R5"
+  ]
+}

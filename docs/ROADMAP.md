@@ -15,11 +15,11 @@
 - [ ] `packages/core`：实现 10 家全球模型厂商统一 JSON Schema Harness 路由 + Datasheet PDF/HTML 抽取器
 - [ ] **12/20 节点校准**：体验嘉立创官方专用 Agent，验证 `skills/pcb-eco-agent/SKILL.md` 与 `packages/mcp-server` 无缝对接方式
 
-## Phase 2：原理图重构 + ECO 局部围栏 PCB 事务引擎（12.23 – 01.02）
-- [ ] 实现原理图 L1（1:1 `replace`）与 L2（非 Pin-to-Pin 拆线/换件/引脚几何重连 + 外围阻容更新）执行器
-- [ ] 实现 `.eprj3` 事务快照、围栏外图元坐标 0 漂移审计器、PCB 局部围栏几何干涉检测与局部短距重连（飞线归零）
-- [ ] 实现三重闭环复验（`SCH_Drc` + `PCB_Drc.checkDetailed` + `format validate`）与自动回滚
-- [ ] 打通 5 大验收样例（Case 01–05）并固化可复现测试数据与离线快照
+## Phase 2：原理图重构 + ECO 局部围栏 PCB 事务引擎（12.14 完成）
+- [x] 实现原理图 L1（1:1 `replace` + 回退原位复原）与 L2（非 Pin-to-Pin 拆线/换件/引脚几何重连 + 外围基础库分压阻容更新）执行器
+- [x] 实现 `.eprj3` 事务快照、围栏外图元坐标 0 漂移审计器、PCB 局部围栏几何干涉检测与顶层局部布线（飞线归零）
+- [x] 实现三重闭环复验（`SCH_Drc` + `PCB_Drc.checkDetailed` + `format validate`）与自动回滚
+- [x] 打通全部 5 大验收样例（Case 01–05）并固化真实 `.eprj3` 产物与离线快照（15/15 自动化测试全绿）
 
 ## Phase 3：Web 双视角工作台 + Skill/MCP + 社区公测（01.03 – 01.15）
 - [ ] `apps/web`：上线双视角交互工作台（左侧 Agent 任务流，右侧「极简复刻降本视图 / 专业 ECO 审计 Diff 视图」切换 + 一键批准写入/回滚 + 导出 ECO 报告与生产包）
