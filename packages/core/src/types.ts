@@ -16,9 +16,20 @@ export interface ElectricalSpecs {
   voltageRatingV?: number;
 }
 
+export interface PassiveSpec {
+  kind: "resistor" | "capacitor" | "inductor";
+  valueBase: number;
+  displayValue: string;
+  tolerancePct?: number;
+  voltageRatingV?: number;
+  powerRatingW?: number;
+}
+
 export interface BomPartRecord {
   designator: string;
   primitiveId: string;
+  schematicName?: string;
+  pageName?: string;
   name: string;
   manufacturer?: string;
   manufacturerPart?: string;
@@ -26,9 +37,70 @@ export interface BomPartRecord {
   footprint?: string;
   partClass: JlcPartClass;
   datasheetUrl?: string;
+  valueText?: string;
+  passive?: PassiveSpec;
+  discontinued?: boolean;
   specs: ElectricalSpecs;
   inStock?: boolean;
   unitPriceCny?: number;
+  addIntoBom?: boolean;
+  rawProperties?: Record<string, string>;
+}
+
+export interface DeviceSnapshotEntry {
+  lcscId: string;
+  name: string;
+  libraryUuid: string;
+  partClass: JlcPartClass;
+  footprint?: string;
+  manufacturer?: string;
+  manufacturerPart?: string;
+  datasheetUrl?: string;
+  description?: string;
+  otherProperty?: Record<string, string | number | boolean | undefined>;
+}
+
+export interface BomDiagnosticItem {
+  designator: string;
+  lcscId?: string;
+  name: string;
+  footprint?: string;
+  partClass: JlcPartClass;
+  action: "KEEP_BASIC" | "L1_BASIC_CONVERGE" | "L2_CROSS_MODEL_ECO" | "MARGIN_UPGRADE" | "MANUAL_REVIEW";
+  severity: "info" | "warn" | "critical";
+  recommendedLcscId?: string;
+  recommendedName?: string;
+  recommendedPartClass?: JlcPartClass;
+  reasons: string[];
+  marginViolations: string[];
+}
+
+export interface BomDiagnosticSummary {
+  totalBomParts: number;
+  uniqueSkus: number;
+  basicPartCount: number;
+  extendedPartCount: number;
+  unknownClassCount: number;
+  uniqueExtendedSkus: number;
+  l1ConvergeableParts: number;
+  l1ConvergeableUniqueSkus: number;
+  l2CrossModelParts: number;
+  discontinuedParts: number;
+  marginRiskParts: number;
+  currentBasicRatePct: number;
+  projectedBasicRatePct: number;
+  /** Reference JLC SMT extended feeder fee rate (CNY per unique extended SKU) */
+  extendedFeederFeeRateCny: number;
+  estimatedFeederFeeSavedCny: number;
+}
+
+export interface BomDiagnosticReport {
+  projectPath: string;
+  target: EcoVariantTarget;
+  generatedAt: string;
+  resolverMode: "live-eda" | "offline-snapshot" | "hybrid";
+  summary: BomDiagnosticSummary;
+  items: BomDiagnosticItem[];
 }
 
 export interface FeedbackDividerSolution {

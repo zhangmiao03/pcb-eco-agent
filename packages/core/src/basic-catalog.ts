@@ -1,0 +1,94 @@
+import { normalizeFootprintCode, parseCapacitanceFarad, parseResistanceOhm } from "./spec-parser.js";
+import type { PassiveSpec } from "./types.js";
+
+export interface BasicCatalogEntry {
+  lcscId: string;
+  name: string;
+  kind: "resistor" | "capacitor" | "led" | "ldo";
+  footprint: string;
+  displayValue: string;
+  valueBase?: number;
+  voltageRatingV?: number;
+  tempMinC?: number;
+  tempMaxC?: number;
+  manufacturer: string;
+}
+
+/**
+ * Verified JLC Basic Part catalog entries directly harvested from LCEDA-Pro v4.1.128
+ * via LIB_Device.getByLcscIds(). Serves as deterministic Tier-1/offline matching index.
+ */
+export const VERIFIED_BASIC_CATALOG: BasicCatalogEntry[] = [
+  // 0603 Resistors (UNI-ROYAL Basic Parts)
+  { lcscId: "C21189", name: "0603WAF0000T5E", kind: "resistor", footprint: "0603", displayValue: "0Ω", valueBase: 0, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22859", name: "0603WAF100JT5E", kind: "resistor", footprint: "0603", displayValue: "10Ω", valueBase: 10, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22775", name: "0603WAF1000T5E", kind: "resistor", footprint: "0603", displayValue: "100Ω", valueBase: 100, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22962", name: "0603WAF2200T5E", kind: "resistor", footprint: "0603", displayValue: "220Ω", valueBase: 220, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C21190", name: "0603WAF1001T5E", kind: "resistor", footprint: "0603", displayValue: "1kΩ", valueBase: 1_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22975", name: "0603WAF2001T5E", kind: "resistor", footprint: "0603", displayValue: "2kΩ", valueBase: 2_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C23162", name: "0603WAF4701T5E", kind: "resistor", footprint: "0603", displayValue: "4.7kΩ", valueBase: 4_700, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C23186", name: "0603WAF5101T5E", kind: "resistor", footprint: "0603", displayValue: "5.1kΩ", valueBase: 5_100, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25804", name: "0603WAF1002T5E", kind: "resistor", footprint: "0603", displayValue: "10kΩ", valueBase: 10_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25803", name: "0603WAF1003T5E", kind: "resistor", footprint: "0603", displayValue: "100kΩ", valueBase: 100_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22807", name: "0603WAF1503T5E", kind: "resistor", footprint: "0603", displayValue: "150kΩ", valueBase: 150_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C22935", name: "0603WAF1004T5E", kind: "resistor", footprint: "0603", displayValue: "1MΩ", valueBase: 1_000_000, voltageRatingV: 75, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+
+  // 0402 Resistors (UNI-ROYAL Basic Parts)
+  { lcscId: "C11702", name: "0402WGF1001TCE", kind: "resistor", footprint: "0402", displayValue: "1kΩ", valueBase: 1_000, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25879", name: "0402WGF2201TCE", kind: "resistor", footprint: "0402", displayValue: "2.2kΩ", valueBase: 2_200, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25890", name: "0402WGF3301TCE", kind: "resistor", footprint: "0402", displayValue: "3.3kΩ", valueBase: 3_300, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25905", name: "0402WGF5101TCE", kind: "resistor", footprint: "0402", displayValue: "5.1kΩ", valueBase: 5_100, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25744", name: "0402WGF1002TCE", kind: "resistor", footprint: "0402", displayValue: "10kΩ", valueBase: 10_000, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C25794", name: "0402WGF5102TCE", kind: "resistor", footprint: "0402", displayValue: "51kΩ", valueBase: 51_000, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+
+  // Capacitors (YAGEO / Samsung Basic Parts)
+  { lcscId: "C1525", name: "CL05B104KO5NNNC", kind: "capacitor", footprint: "0402", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 16, tempMinC: -55, tempMaxC: 125, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C14663", name: "CC0603KRX7R9BB104", kind: "capacitor", footprint: "0603", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "YAGEO(国巨)" },
+  { lcscId: "C15849", name: "CL10A105KB8NNNC", kind: "capacitor", footprint: "0603", displayValue: "1uF", valueBase: 1e-6, voltageRatingV: 50, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C19702", name: "CL10A106KP8NNNC", kind: "capacitor", footprint: "0603", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 10, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C15850", name: "CL21A106KAYNNNE_C15850", kind: "capacitor", footprint: "0805", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+
+  // LEDs & LDOs (Basic Parts)
+  { lcscId: "C2286", name: "KT-0603R", kind: "led", footprint: "0603", displayValue: "RED", manufacturer: "KENTO(肯特)" },
+  { lcscId: "C2290", name: "KT-0603W", kind: "led", footprint: "0603", displayValue: "WHITE", manufacturer: "KENTO(肯特)" },
+  { lcscId: "C2297", name: "KT-0805G", kind: "led", footprint: "0805", displayValue: "GREEN", manufacturer: "KENTO(肯特)" },
+  { lcscId: "C6186", name: "AMS1117-3.3_C6186", kind: "ldo", footprint: "SOT-223", displayValue: "3.3V 1A", voltageRatingV: 15, tempMinC: -40, tempMaxC: 125, manufacturer: "Advanced Monolithic Systems" },
+];
+
+export function findBasicPassiveMatch(
+  passive: PassiveSpec,
+  footprint?: string,
+  minVoltageRatingV?: number,
+): BasicCatalogEntry | undefined {
+  const fp = normalizeFootprintCode(footprint);
+  if (!fp) return undefined;
+
+  return VERIFIED_BASIC_CATALOG.find((entry) => {
+    if (entry.kind !== passive.kind) return false;
+    if (entry.footprint !== fp) return false;
+    if (entry.valueBase === undefined) return false;
+    const relDiff =
+      entry.valueBase === 0
+        ? Math.abs(passive.valueBase)
+        : Math.abs(entry.valueBase - passive.valueBase) / entry.valueBase;
+    if (relDiff > 1e-3) return false;
+    if (
+      minVoltageRatingV !== undefined &&
+      entry.voltageRatingV !== undefined &&
+      entry.voltageRatingV < minVoltageRatingV
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function findBasicByValueText(
+  kind: "resistor" | "capacitor",
+  valueText: string,
+  footprint: string,
+): BasicCatalogEntry | undefined {
+  const valueBase = kind === "resistor" ? parseResistanceOhm(valueText) : parseCapacitanceFarad(valueText);
+  if (valueBase === undefined) return undefined;
+  return findBasicPassiveMatch({ kind, valueBase, displayValue: valueText }, footprint);
+}

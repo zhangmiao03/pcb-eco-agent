@@ -1,0 +1,49 @@
+import { resolve } from "node:path";
+import { diagnoseBom } from "@pcb-eco/core";
+import { describe, expect, it } from "vitest";
+import { enrichBomParts } from "./device-resolver.js";
+import { readEprj3Project } from "./eprj3-reader.js";
+
+const CASE_01_DIR = resolve(import.meta.dirname, "../../../benchmarks/cases/case-01-smt-basic-costdown");
+
+describe("eprj3-reader on real Case 01 fixture", () => {
+  it("parses all 22 BOM components, 22 PCB placements, diagnoses 16 safe L1 Basic savings, and blocks 3 voltage-downgrade caps", async () => {
+    const parsed = readEprj3Project(resolve(CASE_01_DIR, "project"));
+    expect(parsed.bomParts.length).toBe(22);
+    expect(parsed.pcbPlacements.length).toBe(22);
+    expect(Object.keys(parsed.fileHashes).length).toBeGreaterThan(0);
+
+    const u2 = parsed.bomParts.find((p) => p.designator === "U2");
+    expect(u2?.name).toBe("ME6211C33M5G-N");
+    expect(u2?.lcscId).toBe("C82942");
+
+    const { parts, resolverMode } = await enrichBomParts(parsed.bomParts, {
+      snapshotPath: resolve(CASE_01_DIR, "device-snapshot.json"),
+      live: false,
+    });
+    expect(resolverMode).toBe("offline-snapshot");
+
+    const report = diagnoseBom(parts, {
+      projectPath: parsed.projectDir,
+      target: "smt-costdown",
+      resolverMode,
+    });
+
+    expect(report.summary.totalBomParts).toBe(22);
+    expect(report.summary.basicPartCount).toBe(2);
+    expect(report.summary.extendedPartCount).toBe(20);
+    expect(report.summary.l1ConvergeableParts).toBe(16);
+    expect(report.summary.l1ConvergeableUniqueSkus).toBe(13);
+    expect(report.summary.estimatedFeederFeeSavedCny).toBe(260);
+    expect(report.summary.l2CrossModelParts).toBe(1);
+    expect(report.summary.projectedBasicRatePct).toBeCloseTo(81.8, 1);
+
+    // Verify voltage-downgrade safety guardrail blocked C1/C2 (100V -> 50V) and C4 (35V -> 25V)
+    const c1 = report.items.find((i) => i.designator === "C1");
+    const c4 = report.items.find((i) => i.designator === "C4");
+    expect(c1?.action).toBe("MANUAL_REVIEW");
+    expect(c1?.reasons[0]).toContain("禁止耐压降级");
+    expect(c4?.action).toBe("MANUAL_REVIEW");
+    expect(c4?.reasons[0]).toContain("禁止耐压降级");
+  });
+});

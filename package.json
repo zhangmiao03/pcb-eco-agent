@@ -12,7 +12,8 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
-    "probe:eda": "node scripts/probe-lceda.mjs"
+    "probe:eda": "node scripts/probe-lceda.mjs",
+    "pcb-eco": "node packages/cli/dist/index.js"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
