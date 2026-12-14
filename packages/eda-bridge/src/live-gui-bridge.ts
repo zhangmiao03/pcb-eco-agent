@@ -1,0 +1,871 @@
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import {
+  detectDiscontinued,
+  diagnoseBom,
+  normalizeFootprintCode,
+  normalizePartClass,
+  parseElectricalSpecs,
+  parsePassiveSpec,
+  type BomDiagnosticReport,
+  type BomPartRecord,
+  type DeviceSnapshotEntry,
+  type EcoVariantTarget,
+} from "@pcb-eco/core";
+import { LcedaCliClient, type EdaSessionInfo } from "./cli-client.js";
+import { applyDeviceMetadata, type DeviceSnapshotMap } from "./device-resolver.js";
+import type { PcbComponentPlacement } from "./eprj3-reader.js";
+
+export interface LiveEdaSessionSummary {
+  sessionId: string;
+  origin: "user" | "cli" | string;
+  status: string;
+  headless: boolean;
+  title: string | null;
+  path: string | null;
+}
+
+export interface LiveEdaConnectionStatus {
+  connected: boolean;
+  bridgeVersion: string | null;
+  mode?: string;
+  sessions: LiveEdaSessionSummary[];
+  preferredUserSessionId: string | null;
+  error?: string;
+}
+
+export interface LiveCanvasComponentPosition {
+  designator: string;
+  primitiveId: string;
+  x: number;
+  y: number;
+  rotation: number;
+  docType: "schematic" | "pcb";
+  pageUuid: string;
+  pageName: string;
+  schematicName?: string;
+  pcbName?: string;
+}
+
+export interface LiveCanvasCapture {
+  docType: "schematic" | "pcb";
+  pageUuid: string;
+  pageName: string;
+  mimeType: string;
+  byteLength: number;
+  base64: string;
+  capturedAt: string;
+}
+
+export interface RawLiveSchematicComponent {
+  primitiveId: string;
+  designator: string;
+  name: string;
+  schematicName: string;
+  pageName: string;
+  pageUuid: string;
+  x: number;
+  y: number;
+  rotation: number;
+  addIntoBom: boolean;
+  manufacturer?: string;
+  manufacturerPart?: string;
+  lcscId?: string;
+  footprint?: string;
+  otherProperty?: Record<string, string | number | boolean | undefined>;
+}
+
+export interface LiveGuiProjectSnapshot {
+  sessionId: string;
+  sessionTitle: string | null;
+  projectUuid: string;
+  projectName: string;
+  friendlyName: string;
+  teamUuid?: string;
+  localProjectDir?: string;
+  boards: Array<{
+    name: string;
+    schematic?: { uuid: string; name: string; pages: Array<{ uuid: string; name: string }> };
+    pcb?: { uuid: string; name: string };
+  }>;
+  bomParts: BomPartRecord[];
+  schematicPositions: LiveCanvasComponentPosition[];
+  pcbPlacements: PcbComponentPlacement[];
+  ratlinesCount: number;
+  schDrcCount: number | null;
+  canvasPreview?: LiveCanvasCapture | null;
+  diagnostic: BomDiagnosticReport;
+  inspectedAt: string;
+}
+
+export interface LiveHighlightItem {
+  designator: string;
+  level?: "error" | "warn" | "info";
+  reason?: string;
+}
+
+export interface IndicatorMarkerShape {
+  type: "point" | "circle" | "line" | "arc" | "rectangle";
+  x?: number;
+  y?: number;
+  r?: number;
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+}
+
+export interface LiveHighlightResult {
+  sessionId: string;
+  canvas: "schematic" | "pcb";
+  pageUuid: string;
+  pageName: string;
+  tabId?: string;
+  highlightedDesignators: string[];
+  missingDesignators: string[];
+  markerCount: number;
+  zoomed: boolean;
+}
+
+/**
+ * Prioritize an alive non-headless user GUI session over CLI headless sessions.
+ */
+export function selectPreferredLiveSession(sessions: LiveEdaSessionSummary[]): LiveEdaSessionSummary | null {
+  const alive = sessions.filter((s) => s.status === "alive");
+  if (alive.length === 0) return null;
+  const userGui = alive.find((s) => s.origin === "user" && !s.headless);
+  if (userGui) return userGui;
+  const anyUser = alive.find((s) => s.origin === "user");
+  if (anyUser) return anyUser;
+  const anyGui = alive.find((s) => !s.headless);
+  return anyGui ?? alive[0];
+}
+
+/**
+ * Convert raw live SCH_PrimitiveComponent rows into normalized BomPartRecord entries.
+ */
+export function buildBomPartsFromLiveComponents(
+  rawComponents: RawLiveSchematicComponent[],
+  liveDeviceLookup: DeviceSnapshotMap = {},
+): BomPartRecord[] {
+  const parts: BomPartRecord[] = [];
+  for (const c of rawComponents) {
+    const designator = (c.designator ?? "").trim();
+    if (!designator) continue;
+
+    const merged: Record<string, string> = {};
+    for (const [k, v] of Object.entries(c.otherProperty ?? {})) {
+      if (v !== undefined && v !== null) merged[k] = String(v);
+    }
+    if (c.manufacturer && !merged["Manufacturer"]) merged["Manufacturer"] = c.manufacturer;
+    if (c.manufacturerPart && !merged["Manufacturer Part"]) merged["Manufacturer Part"] = c.manufacturerPart;
+    if (c.lcscId && !merged["Supplier Part"]) merged["Supplier Part"] = c.lcscId;
+    if (c.footprint && !merged["Supplier Footprint"]) merged["Supplier Footprint"] = c.footprint;
+
+    const rawFp = c.footprint || merged["Supplier Footprint"] || merged["Footprint"];
+    const footprint = normalizeFootprintCode(rawFp) ?? rawFp;
+    const lcscId = (c.lcscId || merged["Supplier Part"] || "").trim() || undefined;
+
+    let part: BomPartRecord = {
+      designator,
+      primitiveId: c.primitiveId,
+      schematicName: c.schematicName,
+      pageName: c.pageName,
+      name: (c.name || merged["Name"] || c.manufacturerPart || designator).trim(),
+      manufacturer: (c.manufacturer || merged["Manufacturer"] || "").trim() || undefined,
+      manufacturerPart: (c.manufacturerPart || merged["Manufacturer Part"] || "").trim() || undefined,
+      lcscId,
+      footprint,
+      partClass: normalizePartClass(merged["JLCPCB Part Class"]),
+      datasheetUrl: merged["Datasheet"]?.trim() || undefined,
+      valueText: merged["Value"]?.trim() || undefined,
+      passive: parsePassiveSpec(designator, merged),
+      discontinued: detectDiscontinued(merged, merged["Description"]),
+      specs: parseElectricalSpecs(merged),
+      addIntoBom: c.addIntoBom !== false,
+      rawProperties: merged,
+    };
+
+    if (lcscId && liveDeviceLookup[lcscId]) {
+      part = applyDeviceMetadata(part, liveDeviceLookup[lcscId]);
+    }
+    parts.push(part);
+  }
+  return parts;
+}
+
+/**
+ * Pure helper generating JLCEDA DMT_EditorControl indicator marker shapes around target coordinates.
+ * Schematic coordinates are in 0.01inch; PCB coordinates are in mil.
+ */
+export function buildIndicatorMarkerShapes(
+  targets: Array<{ x: number; y: number; level?: "error" | "warn" | "info" }>,
+  canvas: "schematic" | "pcb",
+): IndicatorMarkerShape[] {
+  const radius = canvas === "pcb" ? 110 : 60;
+  const boxHalf = canvas === "pcb" ? 135 : 75;
+  const shapes: IndicatorMarkerShape[] = [];
+  for (const t of targets) {
+    shapes.push({
+      type: "circle",
+      x: t.x,
+      y: t.y,
+      r: radius,
+    });
+    if (t.level === "error") {
+      shapes.push({
+        type: "rectangle",
+        left: t.x - boxHalf,
+        right: t.x + boxHalf,
+        top: t.y - boxHalf,
+        bottom: t.y + boxHalf,
+      });
+    }
+  }
+  return shapes;
+}
+
+function resolveLocalProjectDir(teamUuid?: string, friendlyName?: string): string | undefined {
+  if (!teamUuid || !friendlyName) return undefined;
+  if (!existsSync(teamUuid)) return undefined;
+  const direct = join(teamUuid, friendlyName);
+  if (existsSync(direct)) {
+    try {
+      const files = readdirSync(direct);
+      if (files.some((f) => f.endsWith(".eprj3"))) return direct;
+    } catch {
+      // ignore fs errors
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Discover running LCEDA-Pro bridge status and alive GUI/CLI sessions.
+ * Safe and strictly read-only.
+ */
+export async function listLiveEdaSessions(
+  client = new LcedaCliClient(),
+): Promise<LiveEdaConnectionStatus> {
+  try {
+    const doc = await client.doctor();
+    if (!doc.ok || !doc.value?.connected) {
+      return {
+        connected: false,
+        bridgeVersion: doc.value?.bridgeVersion ?? null,
+        sessions: [],
+        preferredUserSessionId: null,
+        error: doc.error?.message ?? "嘉立创EDA(专业版) 未运行或 CLI 桥接未就绪",
+      };
+    }
+
+    const [modeRes, sessRes] = await Promise.all([
+      client.modeQuery().catch(() => null),
+      client.sessionList(),
+    ]);
+
+    const rawSessions = (sessRes.value ?? []) as Array<
+      EdaSessionInfo & { status?: string }
+    >;
+    const sessions: LiveEdaSessionSummary[] = rawSessions
+      .filter((s) => (s.status ?? "alive") === "alive")
+      .map((s) => ({
+        sessionId: s.sessionId,
+        origin: s.origin ?? "unknown",
+        status: s.status ?? "alive",
+        headless: Boolean(s.headless),
+        title: s.title ?? null,
+        path: s.path ?? null,
+      }));
+
+    const preferred = selectPreferredLiveSession(sessions);
+    return {
+      connected: true,
+      bridgeVersion: doc.value.bridgeVersion,
+      mode: modeRes?.ok ? modeRes.value?.mode : undefined,
+      sessions,
+      preferredUserSessionId: preferred?.sessionId ?? null,
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      bridgeVersion: null,
+      sessions: [],
+      preferredUserSessionId: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+interface LiveInspectInvokePayload {
+  projectUuid: string;
+  projectName: string;
+  friendlyName: string;
+  teamUuid?: string;
+  boards: LiveGuiProjectSnapshot["boards"];
+  rawComponents: RawLiveSchematicComponent[];
+  pcbPlacements: Array<{
+    primitiveId: string;
+    designator: string;
+    x: number;
+    y: number;
+    angle: number;
+    layerId: number;
+    locked: boolean;
+    pcbName: string;
+  }>;
+  ratlinesCount: number;
+  schDrcCount: number | null;
+  liveDevices: Record<string, DeviceSnapshotEntry>;
+  canvasPreview: LiveCanvasCapture | null;
+}
+
+/**
+ * Inspect the user's currently open JLCEDA Pro GUI window directly in read-only mode.
+ * Never destroys or mutates the open project; restores original focused tab if one was focused.
+ */
+export async function inspectLiveGuiSession(options: {
+  sessionId?: string;
+  target?: EcoVariantTarget;
+  includePcb?: boolean;
+  capturePreview?: boolean;
+  liveDeviceLookup?: boolean;
+  client?: LcedaCliClient;
+} = {}): Promise<LiveGuiProjectSnapshot> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接，请先打开嘉立创EDA专业版客户端。");
+  }
+
+  const targetSession = options.sessionId
+    ? status.sessions.find((s) => s.sessionId === options.sessionId)
+    : status.sessions.find((s) => s.sessionId === status.preferredUserSessionId) ?? status.sessions[0];
+
+  if (!targetSession) {
+    throw new Error("未检测到打开的嘉立创EDA专业版工程窗口，请先在嘉立创EDA专业版中打开一个工程。");
+  }
+
+  const res = await client.invoke<LiveInspectInvokePayload>({
+    sessionId: targetSession.sessionId,
+    timeoutMs: 90_000,
+    args: {
+      includePcb: options.includePcb !== false,
+      capturePreview: Boolean(options.capturePreview),
+      liveDeviceLookup: options.liveDeviceLookup !== false,
+    },
+    code: `
+      const { includePcb, capturePreview, liveDeviceLookup } = __CLI__.args;
+      const prevDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
+      const proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+      if (!proj?.uuid) {
+        throw new Error("当前嘉立创EDA窗口尚未打开任何工程（getCurrentProjectInfo 返回空），请先在左侧或首页打开一个工程。");
+      }
+
+      const schematics = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+      const boardsRaw = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+
+      const boards = boardsRaw.map((b) => ({
+        name: b.name || "Board1",
+        schematic: b.schematic
+          ? {
+              uuid: b.schematic.uuid,
+              name: b.schematic.name || "Schematic1",
+              pages: (b.schematic.page || []).map((p) => ({ uuid: p.uuid, name: p.name || "P1" })),
+            }
+          : undefined,
+        pcb: b.pcb ? { uuid: b.pcb.uuid, name: b.pcb.name || "PCB1" } : undefined,
+      }));
+
+      const rawComponents = [];
+      let schDrcCount = null;
+      let canvasPreview = null;
+
+      async function blobToBase64(blob) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return { base64: btoa(bin), byteLength: bytes.length, mimeType: blob.type || "image/png" };
+      }
+
+      try {
+        for (const sch of schematics) {
+          const pages = sch.page || [];
+          for (const page of pages) {
+            const tabId = await eda.dmt_EditorControl.openDocument(page.uuid).catch(() => null);
+            if (!tabId) continue;
+            await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+
+            const comps = (await eda.sch_PrimitiveComponent.getAll("part").catch(() => [])) || [];
+            for (const c of comps) {
+              const designator = String((await c.getState_Designator?.()) ?? "").trim();
+              if (!designator) continue;
+              const other = (await c.getState_OtherProperty?.()) || {};
+              let fpObj = null;
+              try {
+                fpObj = await c.getState_Footprint?.();
+              } catch {
+                fpObj = null;
+              }
+              const fpName =
+                (typeof fpObj === "string" ? fpObj : fpObj?.name || fpObj?.title) ||
+                other["Supplier Footprint"] ||
+                other["Footprint"] ||
+                undefined;
+              rawComponents.push({
+                primitiveId: String((await c.getState_PrimitiveId?.()) ?? ""),
+                designator,
+                name: String((await c.getState_Name?.()) ?? ""),
+                schematicName: sch.name || "Schematic1",
+                pageName: page.name || "P1",
+                pageUuid: page.uuid,
+                x: Number((await c.getState_X?.()) ?? 0),
+                y: Number((await c.getState_Y?.()) ?? 0),
+                rotation: Number((await c.getState_Rotation?.()) ?? 0),
+                addIntoBom: (await c.getState_AddIntoBom?.()) !== false,
+                manufacturer: (await c.getState_Manufacturer?.()) || undefined,
+                manufacturerPart: (await c.getState_ManufacturerId?.()) || undefined,
+                lcscId: (await c.getState_SupplierId?.()) || undefined,
+                footprint: fpName ? String(fpName) : undefined,
+                otherProperty: other,
+              });
+            }
+
+            if (schDrcCount === null) {
+              const drc = await eda.sch_Drc.check(false, false, true).catch(() => null);
+              if (Array.isArray(drc)) schDrcCount = drc.length;
+              else if (typeof drc === "boolean") schDrcCount = drc ? 0 : 1;
+            }
+
+            if (capturePreview && !canvasPreview) {
+              await eda.dmt_EditorControl.zoomToAllPrimitives(tabId).catch(() => false);
+              const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId).catch(() => null);
+              if (blob && blob.size > 0) {
+                const encoded = await blobToBase64(blob);
+                canvasPreview = {
+                  docType: "schematic",
+                  pageUuid: page.uuid,
+                  pageName: page.name || "P1",
+                  ...encoded,
+                  capturedAt: new Date().toISOString(),
+                };
+              }
+            }
+          }
+        }
+
+        const pcbPlacements = [];
+        let ratlinesCount = 0;
+
+        if (includePcb) {
+          for (const b of boards) {
+            if (!b.pcb?.uuid) continue;
+            const pcbTabId = await eda.dmt_EditorControl.openDocument(b.pcb.uuid).catch(() => null);
+            if (!pcbTabId) continue;
+            await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 15000).catch(() => false);
+
+            const pcbComps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+            for (const pc of pcbComps) {
+              const designator = String((await pc.getState_Designator?.()) ?? "").trim();
+              if (!designator) continue;
+              pcbPlacements.push({
+                primitiveId: String((await pc.getState_PrimitiveId?.()) ?? ""),
+                designator,
+                x: Number((await pc.getState_X?.()) ?? 0),
+                y: Number((await pc.getState_Y?.()) ?? 0),
+                angle: Number((await pc.getState_Rotation?.()) ?? 0),
+                layerId: Number((await pc.getState_Layer?.()) ?? 1),
+                locked: Boolean(await pc.getState_PrimitiveLock?.()),
+                pcbName: b.pcb.name || "PCB1",
+              });
+            }
+
+            const ratRes = await eda.pcb_Document.getRatlines({ pageSize: 200 }).catch(() => null);
+            if (Array.isArray(ratRes)) ratlinesCount += ratRes.length;
+            else if (ratRes && typeof ratRes.total === "number") ratlinesCount += ratRes.total;
+            else if (ratRes && Array.isArray(ratRes.items)) ratlinesCount += ratRes.items.length;
+
+            if (capturePreview && !canvasPreview) {
+              await eda.dmt_EditorControl.zoomToAllPrimitives(pcbTabId).catch(() => false);
+              const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(pcbTabId).catch(() => null);
+              if (blob && blob.size > 0) {
+                const encoded = await blobToBase64(blob);
+                canvasPreview = {
+                  docType: "pcb",
+                  pageUuid: b.pcb.uuid,
+                  pageName: b.pcb.name || "PCB1",
+                  ...encoded,
+                  capturedAt: new Date().toISOString(),
+                };
+              }
+            }
+          }
+        }
+
+        const liveDevices = {};
+        if (liveDeviceLookup) {
+          const uniqueCids = [
+            ...new Set(
+              rawComponents
+                .map((c) => c.lcscId || c.otherProperty?.["Supplier Part"])
+                .filter((cid) => typeof cid === "string" && cid.trim().length > 0),
+            ),
+          ];
+          for (const cid of uniqueCids.slice(0, 60)) {
+            const d = await eda.lib_Device.getByLcscIds(cid).catch(() => null);
+            if (!d) continue;
+            const p = d.otherProperty || {};
+            liveDevices[cid] = {
+              lcscId: cid,
+              name: d.name,
+              libraryUuid: d.libraryUuid,
+              partClass: p["JLCPCB Part Class"] || "Unknown",
+              footprint: p["Supplier Footprint"] || d.footprintName,
+              manufacturer: p["Manufacturer"],
+              manufacturerPart: p["Manufacturer Part"],
+              datasheetUrl: p["Datasheet"],
+              description: d.description,
+              otherProperty: p,
+            };
+          }
+        }
+
+        return {
+          projectUuid: proj.uuid,
+          projectName: proj.name || proj.friendlyName || "Live Project",
+          friendlyName: proj.friendlyName || proj.name || "Live Project",
+          teamUuid: proj.teamUuid || undefined,
+          boards,
+          rawComponents,
+          pcbPlacements,
+          ratlinesCount,
+          schDrcCount,
+          liveDevices,
+          canvasPreview,
+        };
+      } finally {
+        if (prevDoc?.tabId) {
+          await eda.dmt_EditorControl.activateDocument(prevDoc.tabId).catch(() => false);
+        }
+      }
+    `,
+  });
+
+  if (!res.ok || !res.value) {
+    throw new Error(
+      `直连读取嘉立创EDA实时窗口失败：${res.error?.message ?? JSON.stringify(res.error ?? "unknown error")}`,
+    );
+  }
+
+  const payload = res.value;
+  const localProjectDir = resolveLocalProjectDir(payload.teamUuid, payload.friendlyName);
+  const bomParts = buildBomPartsFromLiveComponents(payload.rawComponents, payload.liveDevices);
+  const schematicPositions: LiveCanvasComponentPosition[] = payload.rawComponents.map((c) => ({
+    designator: c.designator,
+    primitiveId: c.primitiveId,
+    x: c.x,
+    y: c.y,
+    rotation: c.rotation,
+    docType: "schematic",
+    pageUuid: c.pageUuid,
+    pageName: c.pageName,
+    schematicName: c.schematicName,
+  }));
+
+  const pcbPlacements: PcbComponentPlacement[] = payload.pcbPlacements.map((p) => ({
+    primitiveId: p.primitiveId,
+    designator: p.designator,
+    x: p.x,
+    y: p.y,
+    angle: p.angle,
+    layerId: p.layerId,
+    locked: p.locked,
+    pcbFile: p.pcbName,
+  }));
+
+  const diagnostic = diagnoseBom(bomParts, {
+    projectPath: localProjectDir ?? `live-eda://${targetSession.sessionId}/${payload.friendlyName}`,
+    target: options.target ?? "domestic-stock",
+    resolverMode: Object.keys(payload.liveDevices).length > 0 ? "live-eda" : "offline-snapshot",
+  });
+
+  return {
+    sessionId: targetSession.sessionId,
+    sessionTitle: targetSession.title,
+    projectUuid: payload.projectUuid,
+    projectName: payload.projectName,
+    friendlyName: payload.friendlyName,
+    teamUuid: payload.teamUuid,
+    localProjectDir,
+    boards: payload.boards,
+    bomParts,
+    schematicPositions,
+    pcbPlacements,
+    ratlinesCount: payload.ratlinesCount,
+    schDrcCount: payload.schDrcCount,
+    canvasPreview: payload.canvasPreview,
+    diagnostic,
+    inspectedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Highlight specific designators right on the user's live JLCEDA Pro canvas using
+ * `eda.dmt_EditorControl.generateIndicatorMarkers` (non-destructive overlay markers).
+ */
+export async function highlightLiveGuiComponents(options: {
+  sessionId?: string;
+  items: LiveHighlightItem[];
+  canvas?: "schematic" | "pcb";
+  zoom?: boolean;
+  clearExisting?: boolean;
+  client?: LcedaCliClient;
+}): Promise<LiveHighlightResult> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接");
+  }
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) {
+    throw new Error("未检测到可标注的嘉立创EDA实时窗口");
+  }
+
+  const canvas = options.canvas ?? "schematic";
+  const res = await client.invoke<Omit<LiveHighlightResult, "sessionId">>({
+    sessionId,
+    timeoutMs: 30_000,
+    args: {
+      items: options.items,
+      canvas,
+      zoom: options.zoom !== false,
+      clearExisting: options.clearExisting !== false,
+    },
+    code: `
+      const { items, canvas, zoom, clearExisting } = __CLI__.args;
+      const wanted = new Map(items.map((it) => [String(it.designator).trim().toUpperCase(), it]));
+      let targetUuid = null;
+      let targetName = "";
+
+      if (canvas === "pcb") {
+        const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+        const pcb = boards.find((b) => b.pcb?.uuid)?.pcb;
+        if (!pcb) throw new Error("当前工程中没有找到 PCB 文档");
+        targetUuid = pcb.uuid;
+        targetName = pcb.name || "PCB1";
+      } else {
+        const schs = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+        const page = schs[0]?.page?.[0];
+        if (!page) throw new Error("当前工程中没有找到原理图图页");
+        targetUuid = page.uuid;
+        targetName = page.name || "P1";
+      }
+
+      const tabId = await eda.dmt_EditorControl.openDocument(targetUuid);
+      if (!tabId) throw new Error("无法激活目标画布文档：" + targetName);
+      await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+
+      if (clearExisting) {
+        await eda.dmt_EditorControl.removeIndicatorMarkers(tabId).catch(() => false);
+      }
+
+      const comps =
+        canvas === "pcb"
+          ? (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || []
+          : (await eda.sch_PrimitiveComponent.getAll("part").catch(() => [])) || [];
+
+      const matched = [];
+      const matchedSet = new Set();
+      for (const c of comps) {
+        const des = String((await c.getState_Designator?.()) ?? "").trim();
+        const key = des.toUpperCase();
+        if (!wanted.has(key)) continue;
+        const spec = wanted.get(key);
+        matchedSet.add(key);
+        matched.push({
+          designator: des,
+          x: Number((await c.getState_X?.()) ?? 0),
+          y: Number((await c.getState_Y?.()) ?? 0),
+          level: spec.level || "warn",
+        });
+      }
+
+      const radius = canvas === "pcb" ? 110 : 60;
+      const boxHalf = canvas === "pcb" ? 135 : 75;
+      const shapes = [];
+      for (const m of matched) {
+        shapes.push({ type: "circle", x: m.x, y: m.y, r: radius });
+        if (m.level === "error") {
+          shapes.push({
+            type: "rectangle",
+            left: m.x - boxHalf,
+            right: m.x + boxHalf,
+            top: m.y - boxHalf,
+            bottom: m.y + boxHalf,
+          });
+        }
+      }
+
+      const hasError = matched.some((m) => m.level === "error");
+      const color = hasError
+        ? { r: 239, g: 68, b: 68, alpha: 0.95 }
+        : { r: 245, g: 158, b: 11, alpha: 0.95 };
+
+      let ok = false;
+      if (shapes.length > 0) {
+        ok = Boolean(await eda.dmt_EditorControl.generateIndicatorMarkers(shapes, color, 3, zoom, tabId));
+      }
+
+      const missingDesignators = items
+        .map((i) => i.designator)
+        .filter((d) => !matchedSet.has(String(d).trim().toUpperCase()));
+
+      return {
+        canvas,
+        pageUuid: targetUuid,
+        pageName: targetName,
+        tabId,
+        highlightedDesignators: matched.map((m) => m.designator),
+        missingDesignators,
+        markerCount: ok ? shapes.length : 0,
+        zoomed: Boolean(ok && zoom),
+      };
+    `,
+  });
+
+  if (!res.ok || !res.value) {
+    throw new Error(`画布高亮标注失败：${res.error?.message ?? JSON.stringify(res.error)}`);
+  }
+
+  return {
+    sessionId,
+    ...res.value,
+  };
+}
+
+/**
+ * Remove all indicator markers from the active or first schematic/PCB canvas of a live JLCEDA session.
+ */
+export async function clearLiveGuiHighlights(options: {
+  sessionId?: string;
+  tabId?: string;
+  client?: LcedaCliClient;
+} = {}): Promise<{ sessionId: string; removed: boolean }> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) throw new Error("未检测到嘉立创EDA实时窗口");
+
+  const res = await client.invoke<{ removed: boolean }>({
+    sessionId,
+    timeoutMs: 15_000,
+    args: { tabId: options.tabId ?? null },
+    code: `
+      const removed = Boolean(
+        await eda.dmt_EditorControl.removeIndicatorMarkers(__CLI__.args.tabId || undefined).catch(() => false),
+      );
+      return { removed };
+    `,
+  });
+
+  return { sessionId, removed: Boolean(res.ok && res.value?.removed) };
+}
+
+/**
+ * Capture a PNG/WebP screenshot of the currently rendered JLCEDA schematic or PCB canvas
+ * for Multimodal Visual HardwareAudit (e.g. DeepSeek-V4.1-Flash vision inspection).
+ */
+export async function captureLiveCanvasPreview(options: {
+  sessionId?: string;
+  canvas?: "schematic" | "pcb" | "active";
+  zoomToFit?: boolean;
+  client?: LcedaCliClient;
+} = {}): Promise<LiveCanvasCapture & { sessionId: string }> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接");
+  }
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) {
+    throw new Error("未检测到打开的嘉立创EDA实时窗口");
+  }
+
+  const res = await client.invoke<LiveCanvasCapture>({
+    sessionId,
+    timeoutMs: 30_000,
+    args: {
+      canvas: options.canvas ?? "active",
+      zoomToFit: options.zoomToFit !== false,
+    },
+    code: `
+      const { canvas, zoomToFit } = __CLI__.args;
+      let docType = "schematic";
+      let pageUuid = "";
+      let pageName = "ActiveCanvas";
+      let tabId = null;
+
+      if (canvas === "active") {
+        const cur = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
+        if (cur?.tabId) {
+          tabId = cur.tabId;
+          pageUuid = cur.uuid || "";
+          docType = cur.documentType === 3 ? "pcb" : "schematic";
+        }
+      }
+
+      if (!tabId) {
+        if (canvas === "pcb") {
+          const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+          const pcb = boards.find((b) => b.pcb?.uuid)?.pcb;
+          if (!pcb) throw new Error("当前工程没有可用的 PCB 文档");
+          pageUuid = pcb.uuid;
+          pageName = pcb.name || "PCB1";
+          docType = "pcb";
+        } else {
+          const schs = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+          const page = schs[0]?.page?.[0];
+          if (!page) throw new Error("当前工程没有可用的原理图图页");
+          pageUuid = page.uuid;
+          pageName = page.name || "P1";
+          docType = "schematic";
+        }
+        tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
+        if (!tabId) throw new Error("无法打开目标画布文档进行截图");
+        await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+      }
+
+      if (zoomToFit) {
+        await eda.dmt_EditorControl.zoomToAllPrimitives(tabId).catch(() => false);
+      }
+      const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
+      if (!blob || blob.size === 0) {
+        throw new Error("当前画布未能渲染出图像数据（getCurrentRenderedAreaImage 返回空）");
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return {
+        docType,
+        pageUuid,
+        pageName,
+        mimeType: blob.type || "image/png",
+        byteLength: bytes.length,
+        base64: btoa(bin),
+        capturedAt: new Date().toISOString(),
+      };
+    `,
+  });
+
+  if (!res.ok || !res.value) {
+    throw new Error(`画布截图失败：${res.error?.message ?? JSON.stringify(res.error)}`);
+  }
+
+  return { sessionId, ...res.value };
+}

@@ -34,6 +34,13 @@ function SimpleMarkdown({ text }: { text: string }) {
       {lines.map((line, idx) => {
         const trimmed = line.trim();
         if (!trimmed) return <div key={idx} style={{ height: 6 }} />;
+        if (trimmed.startsWith("#### ")) {
+          return (
+            <h4 key={idx} style={{ fontSize: 14, fontWeight: 600, margin: "8px 0 4px" }}>
+              {renderInline(trimmed.slice(5))}
+            </h4>
+          );
+        }
         if (trimmed.startsWith("### ")) {
           return (
             <h3 key={idx} style={{ fontSize: 15.5, margin: "4px 0 6px" }}>

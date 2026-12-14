@@ -13,6 +13,21 @@ export type GlobalModelVendorId =
   | "doubao"
   | "mistral";
 
+export type ReasoningEffortLevel = "low" | "high" | "max";
+
+export interface VendorModelInfo {
+  id: string;
+  name: string;
+  ownedBy?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsVision: boolean;
+  supportedEffortLevels?: ReasoningEffortLevel[];
+  defaultEffort?: ReasoningEffortLevel;
+  badge?: string;
+  isDefault?: boolean;
+}
+
 export interface VendorProtocolConfig {
   id: GlobalModelVendorId;
   displayName: string;
@@ -56,7 +71,7 @@ export const GLOBAL_MODEL_VENDORS: Record<GlobalModelVendorId, VendorProtocolCon
     protocol: "openai-compatible",
     defaultBaseUrl: "https://api.deepseek.com/v1",
     envApiKey: "DEEPSEEK_API_KEY",
-    defaultModel: "deepseek-chat",
+    defaultModel: "deepseek-flash",
   },
   qwen: {
     id: "qwen",
@@ -106,6 +121,88 @@ export const GLOBAL_MODEL_VENDORS: Record<GlobalModelVendorId, VendorProtocolCon
     envApiKey: "MISTRAL_API_KEY",
     defaultModel: "mistral-large-latest",
   },
+};
+
+/**
+ * Curated baseline models for all 10 vendors (used when offline / unconfigured,
+ * and merged/superseded by live GET /models discovery when an API key is active).
+ */
+export const CURATED_VENDOR_MODELS: Record<GlobalModelVendorId, VendorModelInfo[]> = {
+  deepseek: [
+    {
+      id: "deepseek-flash",
+      name: "DeepSeek-V4.1-Flash",
+      ownedBy: "deepseek",
+      contextWindow: 1048576,
+      maxOutputTokens: 393216,
+      supportsVision: true,
+      supportedEffortLevels: ["low", "high", "max"],
+      defaultEffort: "high",
+      badge: "1214",
+      isDefault: true,
+    },
+    {
+      id: "deepseek-v4-pro",
+      name: "DeepSeek-V4-Pro",
+      ownedBy: "deepseek",
+      contextWindow: 1048576,
+      maxOutputTokens: 393216,
+      supportsVision: false,
+      supportedEffortLevels: ["low", "high", "max"],
+      defaultEffort: "high",
+    },
+    {
+      id: "deepseek-chat",
+      name: "DeepSeek Chat (Alias)",
+      ownedBy: "deepseek",
+      contextWindow: 128000,
+      supportsVision: false,
+    },
+    {
+      id: "deepseek-reasoner",
+      name: "DeepSeek Reasoner",
+      ownedBy: "deepseek",
+      contextWindow: 128000,
+      supportsVision: false,
+    },
+  ],
+  openai: [
+    { id: "gpt-4o-mini", name: "GPT-4o mini", ownedBy: "openai", contextWindow: 128000, supportsVision: true, isDefault: true },
+    { id: "gpt-4o", name: "GPT-4o", ownedBy: "openai", contextWindow: 128000, supportsVision: true },
+    { id: "o3-mini", name: "o3-mini", ownedBy: "openai", contextWindow: 200000, supportsVision: false, supportedEffortLevels: ["low", "high"] },
+  ],
+  anthropic: [
+    { id: "claude-3-5-sonnet-latest", name: "Claude 3.5 Sonnet", ownedBy: "anthropic", contextWindow: 200000, supportsVision: true, isDefault: true },
+    { id: "claude-sonnet-4-20250514", name: "Claude Sonnet 4", ownedBy: "anthropic", contextWindow: 200000, supportsVision: true },
+  ],
+  google: [
+    { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", ownedBy: "google", contextWindow: 1048576, supportsVision: true, isDefault: true },
+    { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", ownedBy: "google", contextWindow: 1048576, supportsVision: true },
+  ],
+  qwen: [
+    { id: "qwen-plus", name: "Qwen Plus", ownedBy: "aliyun", contextWindow: 131072, supportsVision: false, isDefault: true },
+    { id: "qwen-max", name: "Qwen Max", ownedBy: "aliyun", contextWindow: 131072, supportsVision: false },
+    { id: "qwen-vl-max", name: "Qwen VL Max (视觉)", ownedBy: "aliyun", contextWindow: 131072, supportsVision: true },
+  ],
+  glm: [
+    { id: "glm-4-plus", name: "GLM-4 Plus", ownedBy: "zhipu", contextWindow: 128000, supportsVision: false, isDefault: true },
+    { id: "glm-4v-plus", name: "GLM-4V Plus (视觉)", ownedBy: "zhipu", contextWindow: 128000, supportsVision: true },
+  ],
+  kimi: [
+    { id: "moonshot-v1-8k", name: "Moonshot v1 8K", ownedBy: "moonshot", contextWindow: 8192, supportsVision: false, isDefault: true },
+    { id: "moonshot-v1-32k", name: "Moonshot v1 32K", ownedBy: "moonshot", contextWindow: 32768, supportsVision: false },
+  ],
+  minimax: [
+    { id: "MiniMax-Text-01", name: "MiniMax-Text-01", ownedBy: "minimax", contextWindow: 1000000, supportsVision: false, isDefault: true },
+  ],
+  doubao: [
+    { id: "doubao-1-5-pro-32k-250115", name: "Doubao 1.5 Pro 32K", ownedBy: "bytedance", contextWindow: 32768, supportsVision: false, isDefault: true },
+    { id: "doubao-1-5-vision-pro-32k-250115", name: "Doubao 1.5 Vision Pro", ownedBy: "bytedance", contextWindow: 32768, supportsVision: true },
+  ],
+  mistral: [
+    { id: "mistral-large-latest", name: "Mistral Large", ownedBy: "mistral", contextWindow: 128000, supportsVision: false, isDefault: true },
+    { id: "pixtral-large-latest", name: "Pixtral Large (视觉)", ownedBy: "mistral", contextWindow: 128000, supportsVision: true },
+  ],
 };
 
 export interface RegulatorDatasheetContext {

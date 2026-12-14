@@ -59,7 +59,7 @@ pcb-eco-agent/
 
 ## 四、项目当前状态（如实标注）
 
-> 当前处于 **Phase 3 工程交付完成 → 准备 10 家厂商满额实测 & 社区公测阶段（M1–M4 核心模块 + 5 / 5 验收案例全部实测闭环，21 / 21 自动化测试通过）**，以下状态随每次真实 Commit 同步更新：
+> 当前处于 **Phase 3+ 工程与 Harness 完整闭环阶段（M1–M4 + Live GUI 直连与画布高亮 + DeepSeek-V4.1-Flash 多模态视觉审计 + 5 / 5 验收案例全部实测闭环，39 / 39 自动化测试通过）**，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
 - [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测
@@ -69,9 +69,10 @@ pcb-eco-agent/
 - [x] **Case 03（正常）真机验收通过**：`pcb-eco derive` 从同一母版（13 颗器件）自动派生「国产现货降本版（换 `SY8113BADC`、`92.3%` 基础库、飞线 0）」与「宽温/耐压加固版（自动拒降级 `+85℃` 芯片、升级 5 颗欠耐压/扩展件为 25V/50V 基础库、`92.3%` 基础库）」，双变体三端 `13/13/13` 100% 一致、锁定区 `0 mil` 漂移、`format validate` 0 错误
 - [x] **Case 04（异常）真机验收通过**：24V 工况尝试替换 18V 耐压 `SY8113BADC` 时门禁前拦截，源 `.eprj3` SHA-256 100% 零改动
 - [x] **Case 05（异常）真机验收通过**：模拟锁定器件进入 `U1` 封装禁区（`36.1 mil < 140 mil`）后自动触发 `rollbackCommandGroup` 回滚并输出坐标级改板建议，源工程零改动
-- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 6 个强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
-- [x] **Web 双视角工作台**：`apps/web` + `pnpm workbench` 一键启动本地工作台（`http://127.0.0.1:3180`），提供「极简复刻视角 / 专业 ECO 审计视角」切换、本地 `.eprj3` 实时诊断、L2 跨型号 12V/24V/+125℃ 交互式门禁验算台与 10 家模型厂商矩阵
-- [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 实测归档至 `benchmarks/results/SUMMARY.md`
+- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **8 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
+- [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计**：Web 工作台一键「直连当前 EDA 窗口」只读挂载用户正在编辑的 `嘉立创EDA(专业版)` 窗口，读取实时 BOM/PCB/飞线/DRC，支持 `generateIndicatorMarkers` 画布高亮圈出风险位号与 `getCurrentRenderedAreaImage` 实时截图送入 **`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）** 完成多模态视觉 `HardwareAudit/v1`
+- [x] **全球 10 家模型厂商动态拉取与 Harness v2**：支持 10 厂商三大协议（OpenAI 兼容 8 家 / Anthropic / Gemini）、`/api/v1/vendors/:id/models` 实时发现新模型（已默认点亮 `DeepSeek-V4.1-Flash` 与 `DeepSeek-V4-Pro`）、Pi 树形分支会话、OpenCode 死循环/权限护栏与 KV 前缀缓存优化（实测 DeepSeek 缓存命中 71%）
+- [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 与 DeepSeek 真机 5/5 实测均已归档至 `benchmarks/results/SUMMARY.md`
 - [ ] 使用各厂商真实 API Key 跑满全球 10 家模型厂商同版本实测记录 + 开源广场真实老工程公测 + 录屏演示视频（Phase 4）
 
 ### 快速体验（当前已可运行命令）

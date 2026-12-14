@@ -142,7 +142,7 @@ export interface HarnessArtifactV1 {
   conversation_id: string;
   title: string;
   filename: string;
-  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report";
+  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit";
   media_type: string;
   sha256: string;
   createdAt: string;
@@ -175,6 +175,8 @@ export const FROZEN_HARNESS_MCP_TOOLS = [
   "eco_apply_l1_costdown",
   "eco_derive_variants",
   "eco_verify_three_way",
+  "eco_inspect_live_eda",
+  "eco_highlight_live_canvas",
 ] as const;
 
 export function sha256Hex(content: string): string {

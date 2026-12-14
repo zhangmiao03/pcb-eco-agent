@@ -1,6 +1,9 @@
 import { useRef, useState } from "react";
 import {
   Calculator,
+  Crosshair,
+  Eraser,
+  Eye,
   FileCode2,
   GitCompareArrows,
   LayoutGrid,
@@ -17,6 +20,7 @@ import type {
   L2Plan,
   L2Spec,
   ViewMode,
+  VisualAuditArtifactPayload,
 } from "../types";
 
 interface Props {
@@ -28,9 +32,17 @@ interface Props {
   onViewModeChange: (mode: ViewMode) => void;
   onSelectArtifact: (art: HarnessArtifact) => void;
   onClose: () => void;
+  liveEdaConnected?: boolean;
+  highlightMessage?: string | null;
+  highlighting?: boolean;
+  onHighlightDesignators?: (
+    items: Array<{ designator: string; level: "error" | "warn" | "info" }>,
+    canvas?: "schematic" | "pcb",
+  ) => void;
+  onClearHighlights?: () => void;
 }
 
-type PanelTab = "overview" | "bom" | "circuit" | "report";
+type PanelTab = "overview" | "bom" | "circuit" | "visual" | "report";
 
 export function ArtifactDocPanel({
   open,
@@ -41,6 +53,11 @@ export function ArtifactDocPanel({
   onViewModeChange,
   onSelectArtifact,
   onClose,
+  liveEdaConnected,
+  highlightMessage,
+  highlighting,
+  onHighlightDesignators,
+  onClearHighlights,
 }: Props) {
   const [width, setWidth] = useState<number>(500);
   const [fullscreen, setFullscreen] = useState(false);
@@ -59,12 +76,25 @@ export function ArtifactDocPanel({
   const mvArtifact =
     (selectedArtifact?.kind === "multi_variant" ? selectedArtifact : undefined) ??
     latestReversed.find((a) => a.kind === "multi_variant");
+  const visualArtifact =
+    (selectedArtifact?.kind === "visual_audit" ? selectedArtifact : undefined) ??
+    latestReversed.find((a) => a.kind === "visual_audit");
   const mdArtifact =
     (selectedArtifact?.kind === "markdown_report" ? selectedArtifact : undefined) ??
     latestReversed.find((a) => a.kind === "markdown_report");
 
   const bomReport = bomArtifact?.payload as BomDiagnosticReport | undefined;
   const l2Payload = l2Artifact?.payload as { input: L2Spec; plan: L2Plan } | undefined;
+  const visualPayload = visualArtifact?.payload as VisualAuditArtifactPayload | undefined;
+  const flaggedBomItems = (bomReport?.items ?? [])
+    .filter((i) => i.action !== "KEEP_BASIC")
+    .map((i) => ({
+      designator: i.designator,
+      level: (i.severity === "critical" || i.marginViolations.length > 0 ? "error" : "warn") as
+        | "error"
+        | "warn"
+        | "info",
+    }));
   const mvPayload = mvArtifact?.payload as
     | {
         baseProjectPath: string;
@@ -175,6 +205,16 @@ export function ArtifactDocPanel({
           >
             <Calculator size={14} />
             分压公式 & 引脚
+          </button>
+        )}
+        {visualPayload && (
+          <button
+            type="button"
+            className={`output-nav-btn ${tab === "visual" ? "active" : ""}`}
+            onClick={() => setTab("visual")}
+          >
+            <Eye size={14} />
+            画布与视觉
           </button>
         )}
         {mdArtifact && (
@@ -328,6 +368,7 @@ export function ArtifactDocPanel({
                       onSelectArtifact(a);
                       if (a.kind === "bom_diff") setTab("bom");
                       else if (a.kind === "l2_circuit") setTab("circuit");
+                      else if (a.kind === "visual_audit") setTab("visual");
                       else if (a.kind === "markdown_report") setTab("report");
                     }}
                   >
@@ -345,7 +386,122 @@ export function ArtifactDocPanel({
         )}
 
         {tab === "bom" && bomReport && (
-          <BomAuditTable report={bomReport} compact={viewMode === "maker"} />
+          <>
+            {liveEdaConnected && onHighlightDesignators && (
+              <div
+                className="panel"
+                style={{
+                  marginBottom: 10,
+                  background: "#f8fafc",
+                  borderColor: "var(--border)",
+                }}
+              >
+                <div
+                  className="panel-body"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: "10px 12px",
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    <strong>实时画布联动</strong> · 可将 {flaggedBomItems.length} 颗待优化/风险位号直接标在嘉立创EDA画布上
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="plan-btn plan-btn-primary"
+                      style={{ fontSize: 11.5, padding: "5px 10px", display: "inline-flex", alignItems: "center", gap: 5 }}
+                      disabled={highlighting || flaggedBomItems.length === 0}
+                      onClick={() => onHighlightDesignators(flaggedBomItems, "schematic")}
+                    >
+                      <Crosshair size={12} />
+                      {highlighting ? "标注中..." : "在嘉立创画布高亮标出"}
+                    </button>
+                    {onClearHighlights && (
+                      <button
+                        type="button"
+                        className="plan-btn"
+                        style={{ fontSize: 11.5, padding: "5px 9px", display: "inline-flex", alignItems: "center", gap: 4 }}
+                        disabled={highlighting}
+                        onClick={onClearHighlights}
+                      >
+                        <Eraser size={12} />
+                        清除标记
+                      </button>
+                    )}
+                  </div>
+                  {highlightMessage && (
+                    <div style={{ width: "100%", fontSize: 11.5, color: "var(--ink-2)" }}>
+                      {highlightMessage}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+            <BomAuditTable report={bomReport} compact={viewMode === "maker"} />
+          </>
+        )}
+
+        {tab === "visual" && visualPayload && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="panel">
+              <div className="panel-header">
+                <h4 className="panel-title">
+                  <Eye size={14} />
+                  嘉立创EDA实时画布快照 · {visualPayload.friendlyName} ({visualPayload.pageName})
+                </h4>
+                <span className="badge badge-muted mono">
+                  {visualPayload.docType.toUpperCase()} · {(visualPayload.byteLength / 1024).toFixed(1)} KB
+                </span>
+              </div>
+              <div className="panel-body">
+                <img
+                  src={visualPayload.dataUrl}
+                  alt={`${visualPayload.friendlyName} ${visualPayload.pageName}`}
+                  style={{
+                    width: "100%",
+                    borderRadius: 8,
+                    border: "1px solid var(--border-light)",
+                    background: "#ffffff",
+                    display: "block",
+                  }}
+                />
+              </div>
+            </div>
+
+            {visualPayload.visualAudit ? (
+              <div className="panel">
+                <div className="panel-header">
+                  <h4 className="panel-title">
+                    多模态视觉审计 ({visualPayload.visualAudit.modelUsed})
+                  </h4>
+                  {visualPayload.visualAudit.usage?.totalTokens ? (
+                    <span className="badge badge-ok mono">
+                      {visualPayload.visualAudit.usage.totalTokens} tok
+                    </span>
+                  ) : null}
+                </div>
+                <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12.5 }}>
+                  <div style={{ fontWeight: 600 }}>{visualPayload.visualAudit.summary}</div>
+                  <ul style={{ margin: 0, paddingLeft: 18, color: "var(--ink-2)", display: "flex", flexDirection: "column", gap: 4 }}>
+                    {visualPayload.visualAudit.findings.map((f, idx) => (
+                      <li key={idx}>{f}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : visualPayload.visualAuditError ? (
+              <div className="panel">
+                <div className="panel-body" style={{ fontSize: 12, color: "var(--warn)" }}>
+                  视觉模型审计暂不可用：{visualPayload.visualAuditError}
+                </div>
+              </div>
+            ) : null}
+          </div>
         )}
 
         {tab === "circuit" && l2Payload && (

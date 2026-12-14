@@ -21,7 +21,11 @@ import type {
   HarnessArtifact,
   HarnessExecutionPolicy,
   HarnessRun,
+  LiveEdaConnectionStatus,
+  ReasoningEffortLevel,
   StarterScenario,
+  VendorModelInfo,
+  VendorModelListPayload,
   ViewMode,
   WorkspaceNav,
 } from "./types";
@@ -55,8 +59,17 @@ export function App() {
   const [executionPolicy, setExecutionPolicy] = useState<HarnessExecutionPolicy>("plan_approval");
   const [vendor, setVendor] = useState<string>("deterministic");
   const [modelOverride, setModelOverride] = useState<string>("");
+  const [effort, setEffort] = useState<ReasoningEffortLevel>("high");
   const [baseUrlOverride, setBaseUrlOverride] = useState<string>("");
   const [sessionApiKey, setSessionApiKey] = useState<string>("");
+  const [vendorModelsMap, setVendorModelsMap] = useState<
+    Record<string, { models: VendorModelInfo[]; source: "live-api" | "curated-fallback" }>
+  >({});
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [liveEdaStatus, setLiveEdaStatus] = useState<LiveEdaConnectionStatus | null>(null);
+  const [attachingLiveEda, setAttachingLiveEda] = useState(false);
+  const [highlighting, setHighlighting] = useState(false);
+  const [highlightMessage, setHighlightMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resolvingApproval, setResolvingApproval] = useState(false);
 
@@ -106,12 +119,56 @@ export function App() {
     [fetchBootstrap],
   );
 
+  const fetchLiveEdaSessions = useCallback(async () => {
+    try {
+      const resp = await fetch("/api/v1/eda/sessions");
+      if (!resp.ok) return;
+      const data = (await resp.json()) as LiveEdaConnectionStatus;
+      setLiveEdaStatus(data);
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  const fetchVendorModels = useCallback(
+    async (vendorId: string, apiKeyOverride?: string, baseUrlParam?: string) => {
+      if (!vendorId || vendorId === "deterministic") return;
+      setLoadingModels(true);
+      try {
+        const query = baseUrlParam?.trim()
+          ? `?baseUrl=${encodeURIComponent(baseUrlParam.trim())}`
+          : "";
+        const headers: Record<string, string> = {};
+        if (apiKeyOverride?.trim()) headers["x-api-key"] = apiKeyOverride.trim();
+        const resp = await fetch(`/api/v1/vendors/${encodeURIComponent(vendorId)}/models${query}`, {
+          headers,
+        });
+        if (!resp.ok) return;
+        const data = (await resp.json()) as VendorModelListPayload;
+        setVendorModelsMap((prev) => ({
+          ...prev,
+          [vendorId]: { models: data.models, source: data.source },
+        }));
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     void fetchBootstrap();
+    void fetchLiveEdaSessions();
     return () => {
       sseRef.current?.close();
     };
-  }, [fetchBootstrap]);
+  }, [fetchBootstrap, fetchLiveEdaSessions]);
+
+  useEffect(() => {
+    if (vendor !== "deterministic" && !vendorModelsMap[vendor]) {
+      void fetchVendorModels(vendor, sessionApiKey, baseUrlOverride);
+    }
+  }, [vendor, vendorModelsMap, fetchVendorModels, sessionApiKey, baseUrlOverride]);
 
   const attachRunStream = useCallback(
     (convId: string, runId: string) => {
@@ -197,6 +254,7 @@ export function App() {
             caseHint: targetHint,
             vendor,
             model: modelOverride.trim() || undefined,
+            effort,
             baseUrl: baseUrlOverride.trim() || undefined,
             sessionApiKey: sessionApiKey || undefined,
             executionPolicy,
@@ -257,6 +315,101 @@ export function App() {
     const data = (await resp.json()) as { conversation: ConversationSummary };
     setActiveConvId(data.conversation.conversation_id);
     await fetchConversationDetail(data.conversation.conversation_id, true);
+  }
+
+  async function handleAttachLiveEda() {
+    setAttachingLiveEda(true);
+    setHighlightMessage(null);
+    try {
+      const resp = await fetch("/api/v1/eda/attach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          target: "smt-costdown",
+          capturePreview: true,
+          runVisualAudit: true,
+          vendor,
+          model: modelOverride.trim() || undefined,
+          effort,
+          baseUrl: baseUrlOverride.trim() || undefined,
+          sessionApiKey: sessionApiKey || undefined,
+        }),
+      });
+      if (!resp.ok) {
+        const err = (await resp.json().catch(() => ({}))) as { error?: string };
+        setHighlightMessage(`直连失败：${err.error ?? resp.statusText}`);
+        return;
+      }
+      const data = (await resp.json()) as { conversation: ConversationSummary };
+      setNav("chat");
+      setActiveConvId(data.conversation.conversation_id);
+      await fetchConversationDetail(data.conversation.conversation_id, true);
+      setDocOpen(true);
+    } finally {
+      setAttachingLiveEda(false);
+    }
+  }
+
+  async function handleHighlightLiveCanvas(
+    items: Array<{ designator: string; level: "error" | "warn" | "info" }>,
+    canvas: "schematic" | "pcb" = "schematic",
+  ) {
+    setHighlighting(true);
+    setHighlightMessage(null);
+    try {
+      const resp = await fetch("/api/v1/eda/highlight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          items,
+          canvas,
+          zoom: true,
+        }),
+      });
+      const data = (await resp.json()) as {
+        result?: {
+          pageName: string;
+          highlightedDesignators: string[];
+          missingDesignators: string[];
+          markerCount: number;
+        };
+        error?: string;
+      };
+      if (!resp.ok || !data.result) {
+        setHighlightMessage(`标注失败：${data.error ?? resp.statusText}`);
+        return;
+      }
+      if (data.result.highlightedDesignators.length > 0) {
+        setHighlightMessage(
+          `✓ 已在嘉立创画布 (${data.result.pageName}) 高亮标出 ${data.result.highlightedDesignators.length} 颗器件：${data.result.highlightedDesignators.join(", ")}`,
+        );
+      } else {
+        setHighlightMessage(
+          `当前打开的嘉立创窗口画布 (${data.result.pageName}) 中未匹配到这些位号（请先在嘉立创EDA中打开对应工程）。`,
+        );
+      }
+    } finally {
+      setHighlighting(false);
+    }
+  }
+
+  async function handleClearLiveHighlights() {
+    setHighlighting(true);
+    try {
+      await fetch("/api/v1/eda/highlight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          clearOnly: true,
+        }),
+      });
+      setHighlightMessage("已清除嘉立创实时画布上的全部指示标记。");
+    } finally {
+      setHighlighting(false);
+    }
   }
 
   function handleSelectStarter(s: StarterScenario) {
@@ -363,7 +516,7 @@ export function App() {
                 </span>
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--ink-4)" }}>
-                HardwareAudit/v1 · 6 MCP Tools
+                HardwareAudit/v1 · {boot?.frozenMcpTools.length ?? 8} MCP Tools
               </div>
             </div>
           </>
@@ -472,14 +625,24 @@ export function App() {
                 }}
                 modelOverride={modelOverride}
                 onModelOverrideChange={setModelOverride}
+                effort={effort}
+                onEffortChange={setEffort}
                 baseUrlOverride={baseUrlOverride}
                 onBaseUrlOverrideChange={setBaseUrlOverride}
                 sessionApiKey={sessionApiKey}
                 onSessionApiKeyChange={setSessionApiKey}
                 vendors={boot?.vendors ?? []}
+                vendorModels={vendorModelsMap[vendor]?.models ?? []}
+                vendorModelsSource={vendorModelsMap[vendor]?.source}
+                loadingModels={loadingModels}
+                onRefreshModels={() => void fetchVendorModels(vendor, sessionApiKey, baseUrlOverride)}
+                liveEdaStatus={liveEdaStatus}
+                attachingLiveEda={attachingLiveEda}
+                onAttachLiveEda={() => void handleAttachLiveEda()}
                 frozenTools={boot?.frozenMcpTools ?? []}
                 starters={boot?.starters ?? []}
                 disabled={busy}
+                popoverPlacement="down"
                 onSubmit={() => void startOrSendPrompt({ text: prompt, forceNew: true })}
               />
 
@@ -517,8 +680,10 @@ export function App() {
               <div className="surface-header-title">
                 <span>{activeConv?.title ?? "硬件 ECO 任务"}</span>
                 {activeConv?.projectPath && (
-                  <span className="pill mono">
-                    {activeConv.projectPath.split("/").slice(-2).join("/")}
+                  <span className="pill mono" title={activeConv.projectPath}>
+                    {activeConv.projectPath.startsWith("live-eda://")
+                      ? `⚡ ${activeConv.projectPath.split("/").slice(-1)[0]}`
+                      : activeConv.projectPath.split("/").slice(-2).join("/")}
                   </span>
                 )}
               </div>
@@ -638,11 +803,20 @@ export function App() {
                 }}
                 modelOverride={modelOverride}
                 onModelOverrideChange={setModelOverride}
+                effort={effort}
+                onEffortChange={setEffort}
                 baseUrlOverride={baseUrlOverride}
                 onBaseUrlOverrideChange={setBaseUrlOverride}
                 sessionApiKey={sessionApiKey}
                 onSessionApiKeyChange={setSessionApiKey}
                 vendors={boot?.vendors ?? []}
+                vendorModels={vendorModelsMap[vendor]?.models ?? []}
+                vendorModelsSource={vendorModelsMap[vendor]?.source}
+                loadingModels={loadingModels}
+                onRefreshModels={() => void fetchVendorModels(vendor, sessionApiKey, baseUrlOverride)}
+                liveEdaStatus={liveEdaStatus}
+                attachingLiveEda={attachingLiveEda}
+                onAttachLiveEda={() => void handleAttachLiveEda()}
                 frozenTools={boot?.frozenMcpTools ?? []}
                 starters={boot?.starters ?? []}
                 disabled={busy}
@@ -665,6 +839,11 @@ export function App() {
           onViewModeChange={setViewMode}
           onSelectArtifact={(art) => setSelectedArtifact(art)}
           onClose={() => setDocOpen(false)}
+          liveEdaConnected={Boolean(liveEdaStatus?.preferredUserSessionId)}
+          highlightMessage={highlightMessage}
+          highlighting={highlighting}
+          onHighlightDesignators={(items, canvas) => void handleHighlightLiveCanvas(items, canvas)}
+          onClearHighlights={() => void handleClearLiveHighlights()}
         />
       )}
     </div>

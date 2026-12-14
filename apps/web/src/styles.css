@@ -307,9 +307,18 @@ body,
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.surface-header-title .pill {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
 }
 
 .surface-scroll {
@@ -522,6 +531,8 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .c-chip:hover {
@@ -563,12 +574,19 @@ body,
   bottom: calc(100% + 8px);
   left: 0;
   z-index: 40;
-  width: min(440px, 92vw);
+  width: min(460px, 92vw);
+  max-height: min(72vh, 520px);
+  overflow-y: auto;
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.1);
+}
+
+.popover-card.down {
+  bottom: auto;
+  top: calc(100% + 8px);
 }
 
 /* Follow-up prompt suggestions */

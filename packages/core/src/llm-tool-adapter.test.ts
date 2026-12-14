@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { GLOBAL_MODEL_VENDORS } from "./llm-harness.js";
+import { CURATED_VENDOR_MODELS, GLOBAL_MODEL_VENDORS } from "./llm-harness.js";
 import {
   buildAnthropicPayload,
   buildGeminiPayload,
   buildOpenAiCompatiblePayload,
   parseAnthropicResponse,
   parseGeminiResponse,
+  parseOpenAiCompatibleModelList,
   parseOpenAiCompatibleResponse,
   type UnifiedChatMessage,
   type UnifiedToolDefinition,
@@ -191,5 +192,93 @@ describe("10-Vendor Unified Tool-Calling Protocol Adapter", () => {
     expect(parsed.toolCalls[0].name).toBe("eco_solve_feedback_divider");
     expect(parsed.toolCalls[0].arguments).toEqual({ targetVoutV: 1.8, vrefV: 0.6 });
     expect(parsed.usage?.totalTokens).toBe(175);
+  });
+
+  it("supports DeepSeek-V4.1-Flash effort parameter, multimodal images across 3 protocols, and live /models parsing", () => {
+    expect(GLOBAL_MODEL_VENDORS.deepseek.defaultModel).toBe("deepseek-flash");
+    expect(Object.keys(CURATED_VENDOR_MODELS)).toHaveLength(10);
+
+    const visionMsg: UnifiedChatMessage[] = [
+      { role: "system", content: "Visual hardware auditor" },
+      {
+        role: "user",
+        content: "Inspect this schematic canvas",
+        images: [{ mimeType: "image/png", base64: "AAAA", label: "P1" }],
+      },
+    ];
+
+    // 1. OpenAI-compatible (DeepSeek-V4.1-Flash) with effort=max + image_url
+    const dsPayload = buildOpenAiCompatiblePayload({
+      vendor: "deepseek",
+      model: "deepseek-flash",
+      messages: visionMsg,
+      effort: "max",
+    });
+    expect(dsPayload.reasoning_effort).toBe("max");
+    expect(dsPayload.temperature).toBeUndefined();
+    expect(dsPayload.max_tokens).toBe(8192);
+    const dsUserContent = (dsPayload.messages as Array<{ content: unknown }>)[1].content as Array<Record<string, unknown>>;
+    expect(dsUserContent[1]).toEqual({
+      type: "image_url",
+      image_url: { url: "data:image/png;base64,AAAA" },
+    });
+
+    // Non-reasoning OpenAI model must NOT receive reasoning_effort
+    const gptPayload = buildOpenAiCompatiblePayload({
+      vendor: "openai",
+      model: "gpt-4o-mini",
+      messages: visionMsg,
+      effort: "high",
+    });
+    expect(gptPayload.reasoning_effort).toBeUndefined();
+    expect(gptPayload.temperature).toBe(0);
+
+    // 2. Anthropic image block
+    const antPayload = buildAnthropicPayload({
+      model: "claude-3-5-sonnet-latest",
+      messages: visionMsg,
+    });
+    const antUserContent = (antPayload.messages as Array<{ content: unknown }>)[0].content as Array<Record<string, unknown>>;
+    expect(antUserContent[0]).toEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "AAAA" },
+    });
+
+    // 3. Gemini inlineData block
+    const gemPayload = buildGeminiPayload({ messages: visionMsg });
+    const gemParts = (gemPayload.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0].parts;
+    expect(gemParts[1]).toEqual({ inlineData: { mimeType: "image/png", data: "AAAA" } });
+
+    // 4. Parse live DeepSeek /v1/models schema
+    const models = parseOpenAiCompatibleModelList("deepseek", {
+      data: [
+        {
+          id: "deepseek-v4-pro",
+          owned_by: "deepseek",
+          name: "DeepSeek-V4-Pro",
+          context_window: 1048576,
+          max_output_tokens: 393216,
+          input_modalities: ["text"],
+          effort: { supported_levels: ["low", "high", "max"], default_level: "high" },
+        },
+        {
+          id: "deepseek-flash",
+          owned_by: "deepseek",
+          name: "DeepSeek-V4.1-Flash",
+          context_window: 1048576,
+          max_output_tokens: 393216,
+          input_modalities: ["text", "image"],
+          effort: { supported_levels: ["low", "high", "max"], default_level: "high" },
+          client_metadata: { "deepseek-harness": { badge: { text: "1214" } } },
+        },
+      ],
+    });
+    expect(models[0].id).toBe("deepseek-flash");
+    expect(models[0].isDefault).toBe(true);
+    expect(models[0].supportsVision).toBe(true);
+    expect(models[0].badge).toBe("1214");
+    expect(models[0].supportedEffortLevels).toEqual(["low", "high", "max"]);
+    expect(models[1].id).toBe("deepseek-v4-pro");
+    expect(models[1].supportsVision).toBe(false);
   });
 });

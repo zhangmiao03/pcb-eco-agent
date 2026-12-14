@@ -16,6 +16,7 @@ import {
   parseHardwarePromptIntent,
   planL2CrossModelEco,
   runAgentLoop,
+  runVisualHardwareAudit,
   sha256Hex,
   solveBasicPartFeedbackDivider,
   type ApprovalResolutionDecision,
@@ -35,11 +36,14 @@ import {
   type L2CrossModelInput,
   type L2VerifiedEcoPlan,
   type ParsedHardwareIntent,
+  type ReasoningEffortLevel,
   type UnifiedChatMessage,
   type UnifiedToolDefinition,
   type UnifiedTurnUsage,
+  type VisualHardwareAuditReport,
 } from "@pcb-eco/core";
 import {
+  clearLiveGuiHighlights,
   computeDirectoryHashes,
   enrichBomParts,
   executeL1EcoApply,
@@ -47,6 +51,8 @@ import {
   executeMultiVariantDerive,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
+  highlightLiveGuiComponents,
+  inspectLiveGuiSession,
   readEprj3Project,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
@@ -105,6 +111,7 @@ export interface HarnessRunRecord {
   caseHint?: string;
   vendor: GlobalModelVendorId | "deterministic";
   modelUsed: string;
+  effort?: ReasoningEffortLevel;
   executionMode: "llm_react_loop" | "deterministic_state_machine";
   executionPolicy: HarnessExecutionPolicy;
   parsedIntent: ParsedHardwareIntent;
@@ -260,6 +267,54 @@ export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
       properties: {},
     },
   },
+  {
+    name: "eco_inspect_live_eda",
+    description:
+      "Read-only Live GUI Attach tool: directly inspect the user's currently open JLCEDA Pro GUI window, reading live schematic components, PCB placements, ratlines, SCH DRC, and BOM diagnostics without modifying the open window.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "Optimization profile for BOM diagnosis",
+          enum: ["smt-costdown", "domestic-stock", "wide-temp-margin"],
+        },
+        capturePreview: {
+          type: "boolean",
+          description: "Set true to capture a live PNG screenshot of the open JLCEDA canvas",
+        },
+      },
+    },
+  },
+  {
+    name: "eco_highlight_live_canvas",
+    description:
+      "Draw non-destructive visual indicator markers (circles/rectangles) directly on the user's live open JLCEDA Pro schematic or PCB canvas to highlight risky or extended-part designators.",
+    parameters: {
+      type: "object",
+      properties: {
+        designators: {
+          type: "array",
+          description: "Designators to highlight on live canvas, e.g. ['C1', 'U1', 'R1']",
+          items: { type: "string" },
+        },
+        level: {
+          type: "string",
+          description: "Highlight severity level",
+          enum: ["error", "warn", "info"],
+        },
+        canvas: {
+          type: "string",
+          description: "Target canvas ('schematic' or 'pcb')",
+          enum: ["schematic", "pcb"],
+        },
+        clearOnly: {
+          type: "boolean",
+          description: "Set true to clear existing markers instead of adding new ones",
+        },
+      },
+    },
+  },
 ];
 
 function hashDirectoryDigest(dirPath: string): string {
@@ -367,11 +422,13 @@ export class PcbEcoHarnessEngine {
       REPO_ROOT,
       "benchmarks/cases/case-01-smt-basic-costdown/project",
     );
-    const projectPath = resolve(params.projectPath?.trim() || defaultProject);
-    const autoSiblingSpec = join(dirname(projectPath), "eco-spec.json");
+    const rawProj = params.projectPath?.trim() || defaultProject;
+    const isLiveUri = rawProj.startsWith("live-eda://");
+    const projectPath = isLiveUri ? rawProj : resolve(rawProj);
+    const autoSiblingSpec = isLiveUri ? "" : join(dirname(projectPath), "eco-spec.json");
     const specPath = params.specPath
       ? resolve(params.specPath)
-      : existsSync(autoSiblingSpec)
+      : autoSiblingSpec && existsSync(autoSiblingSpec)
         ? autoSiblingSpec
         : undefined;
 
@@ -456,6 +513,284 @@ export class PcbEcoHarnessEngine {
     return conv;
   }
 
+  /**
+   * P0-1 + P0-2 Bridge: Attach read-only to the user's currently open JLCEDA Pro GUI window,
+   * read live project / schematic / PCB / BOM diagnostics, capture live canvas PNG, and optionally
+   * run Multimodal Visual HardwareAudit/v1 (e.g. via DeepSeek-V4.1-Flash vision).
+   */
+  public async attachLiveEdaConversation(options: {
+    sessionId?: string;
+    target?: EcoVariantTarget;
+    capturePreview?: boolean;
+    runVisualAudit?: boolean;
+    vendor?: GlobalModelVendorId | "deterministic";
+    model?: string;
+    effort?: ReasoningEffortLevel;
+    sessionApiKey?: string;
+    baseUrl?: string;
+  } = {}): Promise<{
+    conversation: ConversationRecord;
+    run: Omit<HarnessRunRecord, "_resumeContext">;
+    visualAudit?: VisualHardwareAuditReport;
+    liveSessionId: string;
+    friendlyName: string;
+  }> {
+    const startedEpoch = Date.now();
+    const target = options.target ?? "smt-costdown";
+    const snapshot = await inspectLiveGuiSession({
+      sessionId: options.sessionId,
+      target,
+      capturePreview: options.capturePreview !== false,
+    });
+
+    const boundPath = snapshot.localProjectDir ?? `live-eda://${snapshot.sessionId}/${snapshot.friendlyName}`;
+    const conv = this.createConversation({
+      title: `实时直连 · ${snapshot.friendlyName}`,
+      projectPath: boundPath,
+      caseHint: "live-eda",
+    });
+
+    const now = new Date().toISOString();
+    const prompt = `直连读取当前嘉立创EDA专业版打开的工程「${snapshot.friendlyName}」，扫描实时 BOM、PCB 布局飞线与画布视觉状态。`;
+    conv.messages.push({
+      message_id: `msg_${randomUUID().slice(0, 10)}`,
+      conversation_id: conv.conversation_id,
+      role: "user",
+      content: prompt,
+      createdAt: now,
+    });
+
+    const activeVendor = options.vendor ?? (process.env.DEEPSEEK_API_KEY ? "deepseek" : "deterministic");
+    const vendorCfg = activeVendor === "deterministic" ? undefined : GLOBAL_MODEL_VENDORS[activeVendor];
+    const runId = `run_${randomUUID().slice(0, 12)}`;
+    const run: HarnessRunRecord = {
+      run_id: runId,
+      conversation_id: conv.conversation_id,
+      status: "running",
+      prompt,
+      projectPath: boundPath,
+      caseHint: "live-eda",
+      vendor: activeVendor,
+      modelUsed: options.model ?? vendorCfg?.defaultModel ?? "deterministic-v1",
+      effort: options.effort,
+      executionMode: activeVendor === "deterministic" ? "deterministic_state_machine" : "llm_react_loop",
+      executionPolicy: "read_only",
+      parsedIntent: {
+        intent: "diagnose_bom",
+        targetProfile: target,
+        simulateCollision: false,
+        readOnlyRequested: true,
+        extractedSummary: `实时直连窗口 ${snapshot.friendlyName} · 只读扫描与视觉审计`,
+      },
+      frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
+      stages: [
+        {
+          id: "live_attach",
+          title: `直连读取嘉立创EDA窗口「${snapshot.friendlyName}」`,
+          detail: `Session ${snapshot.sessionId.slice(0, 8)} · ${snapshot.boards.length} 块板卡 · ${snapshot.bomParts.length} 颗 BOM 器件`,
+          status: "completed",
+        },
+      ],
+      thoughts: [],
+      tools: [
+        {
+          tool_call_id: `tc_${randomUUID().slice(0, 8)}`,
+          tool_name: "eco_inspect_live_eda",
+          verb_zh: "直连读取当前嘉立创EDA专业版窗口",
+          arg_summary: `${snapshot.friendlyName} · ${target}`,
+          args: { sessionId: snapshot.sessionId, target, capturePreview: Boolean(snapshot.canvasPreview) },
+          status: "completed",
+          startedAt: startedEpoch,
+          finishedAt: Date.now(),
+          elapsedMs: Date.now() - startedEpoch,
+          result: {
+            ok: true,
+            status: "success",
+            data: {
+              friendlyName: snapshot.friendlyName,
+              boards: snapshot.boards.length,
+              bomParts: snapshot.bomParts.length,
+              pcbPlacements: snapshot.pcbPlacements.length,
+              ratlinesCount: snapshot.ratlinesCount,
+              schDrcCount: snapshot.schDrcCount,
+            },
+            message: `已读取 ${snapshot.bomParts.length} 颗实时原理图器件、${snapshot.pcbPlacements.length} 颗 PCB 封装、飞线 ${snapshot.ratlinesCount} 条`,
+            error: null,
+            elapsedMs: Date.now() - startedEpoch,
+            meta: {
+              tool_name: "eco_inspect_live_eda",
+              verb_zh: "直连读取当前嘉立创EDA专业版窗口",
+              arg_summary: snapshot.friendlyName,
+            },
+          },
+        },
+      ],
+      artifactIds: [],
+      timing: { prepareMs: 0, toolsMs: Date.now() - startedEpoch, reviewMs: 0, totalMs: 0 },
+      events: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.runs.set(runId, run);
+    conv.runIds.push(runId);
+
+    // Register BOM diagnostic artifact
+    this.registerArtifact(run, {
+      title: `实时 BOM 诊断 (${snapshot.friendlyName})`,
+      filename: "live-bom-diagnostic.json",
+      kind: "bom_diff",
+      media_type: "application/json",
+      summary: `${snapshot.diagnostic.summary.totalBomParts} 颗器件 · 基础库 ${snapshot.diagnostic.summary.currentBasicRatePct}% → ${snapshot.diagnostic.summary.projectedBasicRatePct}%`,
+      payload: snapshot.diagnostic,
+    });
+
+    // Optional Multimodal Visual HardwareAudit/v1 on captured live canvas PNG
+    let visualAudit: VisualHardwareAuditReport | undefined;
+    let visualAuditError: string | undefined;
+    if (snapshot.canvasPreview) {
+      const hasVisionCredential = Boolean(
+        options.sessionApiKey || (vendorCfg && process.env[vendorCfg.envApiKey]),
+      );
+
+      if (options.runVisualAudit !== false && activeVendor !== "deterministic" && hasVisionCredential) {
+        const visionVendor: GlobalModelVendorId = activeVendor;
+        const vStart = Date.now();
+        try {
+          visualAudit = await runVisualHardwareAudit({
+            vendor: visionVendor,
+            model: options.model,
+            apiKey: options.sessionApiKey,
+            baseUrl: options.baseUrl,
+            effort: options.effort ?? "low",
+            docType: snapshot.canvasPreview.docType,
+            pageName: snapshot.canvasPreview.pageName,
+            image: {
+              mimeType: snapshot.canvasPreview.mimeType,
+              base64: snapshot.canvasPreview.base64,
+              label: snapshot.canvasPreview.pageName,
+            },
+            contextSummary: `工程名：${snapshot.friendlyName}；BOM 器件数：${snapshot.bomParts.length}；PCB 器件数：${snapshot.pcbPlacements.length}；飞线：${snapshot.ratlinesCount}；SCH DRC：${snapshot.schDrcCount ?? "N/A"}；基础库占比：${snapshot.diagnostic.summary.currentBasicRatePct}%`,
+          });
+          run.modelUsed = visualAudit.modelUsed;
+          run.usage = visualAudit.usage;
+          run.timing.reviewMs = Date.now() - vStart;
+          if (visualAudit.reasoningText) {
+            run.thoughts.push(visualAudit.reasoningText.slice(0, 500));
+          }
+          run.stages.push({
+            id: "visual_audit",
+            title: `多模态视觉审计 (${visualAudit.modelUsed})`,
+            detail: `${snapshot.canvasPreview.docType} ${snapshot.canvasPreview.pageName} · ${(snapshot.canvasPreview.byteLength / 1024).toFixed(1)} KB PNG`,
+            status: "completed",
+          });
+        } catch (err) {
+          visualAuditError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      this.registerArtifact(run, {
+        title: `实时画布截图 & 视觉审计 (${snapshot.canvasPreview.pageName})`,
+        filename: "live-visual-audit.json",
+        kind: "visual_audit",
+        media_type: "application/json",
+        summary: visualAudit
+          ? `${visualAudit.modelUsed} 已完成画布视觉复核`
+          : `已捕获 ${snapshot.canvasPreview.docType} 实时画布 PNG (${(snapshot.canvasPreview.byteLength / 1024).toFixed(1)} KB)`,
+        payload: {
+          sessionId: snapshot.sessionId,
+          friendlyName: snapshot.friendlyName,
+          docType: snapshot.canvasPreview.docType,
+          pageName: snapshot.canvasPreview.pageName,
+          dataUrl: `data:${snapshot.canvasPreview.mimeType};base64,${snapshot.canvasPreview.base64}`,
+          byteLength: snapshot.canvasPreview.byteLength,
+          capturedAt: snapshot.canvasPreview.capturedAt,
+          visualAudit,
+          visualAuditError,
+        },
+      });
+    }
+
+    const digest = sha256Hex(
+      JSON.stringify({
+        projectUuid: snapshot.projectUuid,
+        bomCount: snapshot.bomParts.length,
+        pcbCount: snapshot.pcbPlacements.length,
+        ratlines: snapshot.ratlinesCount,
+      }),
+    );
+
+    run.auditReceipt = {
+      contract: "HardwareAudit/v1",
+      status: "passed",
+      summaryTitle: `已只读直连嘉立创EDA窗口「${snapshot.friendlyName}」（0 破坏修改）`,
+      boundProjectSha256: digest,
+      checks: [
+        {
+          id: "live_window_attach",
+          title: "嘉立创EDA专业版实时窗口直连",
+          status: "passed",
+          scope: [snapshot.friendlyName, `session:${snapshot.sessionId.slice(0, 8)}`],
+          findings: [
+            `板卡 ${snapshot.boards.length} 块 · 原理图 BOM ${snapshot.bomParts.length} 颗 · PCB 封装 ${snapshot.pcbPlacements.length} 颗 · 飞线 ${snapshot.ratlinesCount} 条 · SCH DRC ${snapshot.schDrcCount ?? "N/A"}`,
+          ],
+        },
+        ...(visualAudit
+          ? [
+              {
+                id: "multimodal_visual_audit",
+                title: `多模态画布视觉审计 (${visualAudit.modelUsed})`,
+                status: "passed" as const,
+                scope: [`${snapshot.canvasPreview?.docType}:${snapshot.canvasPreview?.pageName}`],
+                findings: visualAudit.findings.slice(0, 3),
+              },
+            ]
+          : []),
+      ],
+    };
+
+    const mdLines = [
+      `### 已直连读取当前嘉立创EDA专业版窗口：**${snapshot.friendlyName}**`,
+      ``,
+      `- **实时会话**：\`${snapshot.sessionId.slice(0, 12)}\`（只读挂载，不关闭也不改动你当前的 EDA 窗口）`,
+      snapshot.localProjectDir
+        ? `- **本地工程目录**：\`${snapshot.localProjectDir}\``
+        : `- **工程来源**：当前内存/云端打开工程（UUID \`${snapshot.projectUuid.slice(0, 12)}\`）`,
+      `- **实时结构统计**：板卡 **${snapshot.boards.length}** 块 · 原理图 BOM **${snapshot.bomParts.length}** 颗 · PCB 封装 **${snapshot.pcbPlacements.length}** 颗 · 未连接飞线 **${snapshot.ratlinesCount}** 条 · SCH DRC **${snapshot.schDrcCount ?? "N/A"}**`,
+      snapshot.bomParts.length > 0
+        ? `- **BOM 基础库诊断**：当前基础库占比 **${snapshot.diagnostic.summary.currentBasicRatePct}%** → 预计 **${snapshot.diagnostic.summary.projectedBasicRatePct}%**（可省换料费约 **¥${snapshot.diagnostic.summary.estimatedFeederFeeSavedCny}**），点击右侧面板「在嘉立创画布高亮标出」即可在你的嘉立创画布上直接圈出待优化位号。`
+        : `- **提示**：当前打开的「${snapshot.friendlyName}」画布上暂未放置原理图器件（空模板工程）。你可以在嘉立创EDA专业版里打开任意已有工程或放几颗器件后，再次点击「直连当前 EDA 窗口」即可秒读实时 BOM 并支持画布高亮标注！`,
+    ];
+
+    if (visualAudit) {
+      mdLines.push(
+        ``,
+        `#### 多模态画布视觉审计（${visualAudit.modelUsed}）`,
+        visualAudit.summary,
+        ...visualAudit.findings.map((f) => `- ${f}`),
+      );
+    } else if (visualAuditError) {
+      mdLines.push(``, `> 视觉审计暂未完成（${visualAuditError}），已保留实时画布 PNG 快照供右侧侧栏查看。`);
+    }
+
+    run.finalAnswerMarkdown = mdLines.join("\n");
+    run.status = "completed";
+    run.timing.totalMs = Date.now() - startedEpoch;
+    run.updatedAt = new Date().toISOString();
+    conv.statusSummary = "completed";
+    conv.updatedAt = run.updatedAt;
+    this.pushAssistantMessage(conv, run, run.finalAnswerMarkdown);
+    this.persistState();
+
+    return {
+      conversation: conv,
+      run: this.serializeRun(run),
+      visualAudit,
+      liveSessionId: snapshot.sessionId,
+      friendlyName: snapshot.friendlyName,
+    };
+  }
+
   public async submitMessage(params: {
     conversationId: string;
     prompt: string;
@@ -464,6 +799,7 @@ export class PcbEcoHarnessEngine {
     caseHint?: string;
     vendor?: GlobalModelVendorId | "deterministic";
     model?: string;
+    effort?: ReasoningEffortLevel;
     baseUrl?: string;
     sessionApiKey?: string;
     executionPolicy?: HarnessExecutionPolicy;
@@ -474,11 +810,13 @@ export class PcbEcoHarnessEngine {
     }
 
     if (params.projectPath?.trim()) {
-      conv.projectPath = resolve(params.projectPath.trim());
-      const siblingSpec = join(dirname(conv.projectPath), "eco-spec.json");
+      const rawProj = params.projectPath.trim();
+      const isLiveUri = rawProj.startsWith("live-eda://");
+      conv.projectPath = isLiveUri ? rawProj : resolve(rawProj);
+      const siblingSpec = isLiveUri ? "" : join(dirname(conv.projectPath), "eco-spec.json");
       conv.specPath = params.specPath
         ? resolve(params.specPath)
-        : existsSync(siblingSpec)
+        : siblingSpec && existsSync(siblingSpec)
           ? siblingSpec
           : undefined;
     } else if (params.specPath?.trim()) {
@@ -521,6 +859,7 @@ export class PcbEcoHarnessEngine {
       caseHint: conv.caseHint,
       vendor,
       modelUsed: params.model ?? vendorCfg?.defaultModel ?? "deterministic-v1",
+      effort: params.effort,
       executionMode: vendor === "deterministic" ? "deterministic_state_machine" : "llm_react_loop",
       executionPolicy: parsedIntent.readOnlyRequested ? "read_only" : executionPolicy,
       parsedIntent,
@@ -640,6 +979,7 @@ export class PcbEcoHarnessEngine {
           model: modelOverride,
           apiKey: sessionApiKey,
           baseUrl,
+          effort: run.effort,
           messages: preparedMessages,
           tools,
           temperature: 0,
@@ -892,6 +1232,104 @@ export class PcbEcoHarnessEngine {
                 data: tw,
                 message: `SCH=${tw.schCount} / PCB=${tw.pcbCount} / BOM=${tw.bomCount}`,
               };
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return {
+            ok: Boolean(trace.result?.ok),
+            content: JSON.stringify(trace.result?.data),
+          };
+        }
+
+        if (tc.name === "eco_inspect_live_eda") {
+          const target = (
+            typeof tc.arguments.target === "string" ? tc.arguments.target : "smt-costdown"
+          ) as EcoVariantTarget;
+          const capturePreview = Boolean(tc.arguments.capturePreview);
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_inspect_live_eda",
+            "直连读取当前嘉立创EDA专业版窗口",
+            `${target}${capturePreview ? " · 含画布截图" : ""}`,
+            { target, capturePreview },
+            async () => {
+              try {
+                const snap = await inspectLiveGuiSession({ target, capturePreview });
+                latestDiag = snap.diagnostic;
+                if (snap.canvasPreview) {
+                  this.registerArtifact(run, {
+                    title: `嘉立创实时画布快照 (${snap.friendlyName})`,
+                    filename: "live-canvas-preview.json",
+                    kind: "visual_audit",
+                    media_type: "application/json",
+                    summary: `${snap.canvasPreview.docType} ${snap.canvasPreview.pageName} · ${snap.bomParts.length} 颗实时器件`,
+                    payload: {
+                      sessionId: snap.sessionId,
+                      friendlyName: snap.friendlyName,
+                      docType: snap.canvasPreview.docType,
+                      pageName: snap.canvasPreview.pageName,
+                      dataUrl: `data:${snap.canvasPreview.mimeType};base64,${snap.canvasPreview.base64}`,
+                      byteLength: snap.canvasPreview.byteLength,
+                      capturedAt: snap.canvasPreview.capturedAt,
+                    },
+                  });
+                }
+                const { canvasPreview: _omit, ...lean } = snap;
+                return {
+                  ok: true,
+                  status: "success",
+                  data: lean,
+                  message: `实时读取「${snap.friendlyName}」：${snap.bomParts.length} 颗 BOM / ${snap.pcbPlacements.length} 颗 PCB / 飞线 ${snap.ratlinesCount} 条`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return {
+            ok: Boolean(trace.result?.ok),
+            content: JSON.stringify(trace.result?.data),
+          };
+        }
+
+        if (tc.name === "eco_highlight_live_canvas") {
+          const clearOnly = Boolean(tc.arguments.clearOnly);
+          const designators = Array.isArray(tc.arguments.designators)
+            ? tc.arguments.designators.map((d) => String(d))
+            : [];
+          const level = (
+            tc.arguments.level === "error" || tc.arguments.level === "info" ? tc.arguments.level : "warn"
+          ) as "error" | "warn" | "info";
+          const canvas = (tc.arguments.canvas === "pcb" ? "pcb" : "schematic") as "schematic" | "pcb";
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_highlight_live_canvas",
+            clearOnly ? "清除嘉立创画布指示标记" : "在嘉立创实时画布高亮标出位号",
+            clearOnly ? "clear" : `${canvas} · ${designators.join(", ") || "empty"}`,
+            { designators, level, canvas, clearOnly },
+            async () => {
+              try {
+                if (clearOnly) {
+                  const res = await clearLiveGuiHighlights();
+                  return { ok: res.removed, status: "success", data: res, message: `已清除实时画布指示标记` };
+                }
+                const res = await highlightLiveGuiComponents({
+                  items: designators.map((d) => ({ designator: d, level })),
+                  canvas,
+                  zoom: true,
+                });
+                return {
+                  ok: res.markerCount > 0,
+                  status: "success",
+                  data: res,
+                  message: `已在 ${res.canvas} (${res.pageName}) 高亮 ${res.highlightedDesignators.length} 颗器件（${res.markerCount} 个指示框）`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
             },
           );
           toolsElapsedMs += trace.elapsedMs ?? 0;

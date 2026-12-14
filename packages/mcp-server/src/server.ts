@@ -16,12 +16,15 @@ import {
   type L2CrossModelInput,
 } from "@pcb-eco/core";
 import {
+  clearLiveGuiHighlights,
   enrichBomParts,
   executeL1EcoApply,
   executeL2CrossModelEco,
   executeMultiVariantDerive,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
+  highlightLiveGuiComponents,
+  inspectLiveGuiSession,
   readEprj3Project,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
@@ -448,6 +451,105 @@ export function createPcbEcoMcpServer(): McpServer {
           content: [
             { type: "text", text: markdown },
             { type: "text", text: `\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`` },
+          ],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 7. Live JLCEDA Pro GUI Window Inspector (Read-only)
+  server.registerTool(
+    "eco_inspect_live_eda",
+    {
+      title: "Inspect Currently Open JLCEDA Pro GUI Project",
+      description:
+        "Attach read-only to the user's currently open JLCEDA Pro GUI window, inspect its live project structure, schematic components, PCB placements, ratlines, SCH DRC, and run supply-chain BOM diagnostics without modifying or closing the user's window.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Optional explicit JLCEDA sessionId; auto-detects alive user GUI window if omitted"),
+        target: TARGET_SCHEMA.describe("Optimization profile for BOM diagnosis"),
+        capturePreview: z.boolean().default(false).describe("Capture live rendered canvas PNG metadata"),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+      },
+    },
+    async ({ sessionId, target, capturePreview }) => {
+      try {
+        const snapshot = await inspectLiveGuiSession({
+          sessionId,
+          target: target as EcoVariantTarget,
+          capturePreview,
+        });
+        const { canvasPreview, ...metaWithoutRawBase64 } = snapshot;
+        const summary = [
+          `# Live JLCEDA Pro GUI Inspection: ${snapshot.friendlyName}`,
+          `- Session: \`${snapshot.sessionId}\` (${snapshot.sessionTitle ?? "Live Window"})`,
+          snapshot.localProjectDir ? `- Local Path: \`${snapshot.localProjectDir}\`` : `- Source: Live in-memory GUI project`,
+          `- Boards: ${snapshot.boards.length} | BOM Parts: ${snapshot.bomParts.length} | PCB Placements: ${snapshot.pcbPlacements.length} | Ratlines: ${snapshot.ratlinesCount} | SCH DRC: ${snapshot.schDrcCount ?? "N/A"}`,
+          `- Basic Part Rate: ${snapshot.diagnostic.summary.currentBasicRatePct}% → ${snapshot.diagnostic.summary.projectedBasicRatePct}% (Est. Feeder Fee Saved: ¥${snapshot.diagnostic.summary.estimatedFeederFeeSavedCny})`,
+          canvasPreview ? `- Live Canvas Capture: ${canvasPreview.docType} ${canvasPreview.pageName} (${canvasPreview.mimeType}, ${canvasPreview.byteLength} bytes)` : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return {
+          content: [
+            { type: "text", text: summary },
+            { type: "text", text: `\n\`\`\`json\n${JSON.stringify(metaWithoutRawBase64, null, 2)}\n\`\`\`` },
+          ],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // 8. Live JLCEDA Pro Canvas Visual Indicator Highlighting (Non-destructive overlay)
+  server.registerTool(
+    "eco_highlight_live_canvas",
+    {
+      title: "Highlight Components on Live JLCEDA Pro Canvas",
+      description:
+        "Draw non-destructive visual indicator circles/rectangles directly on the user's open JLCEDA Pro schematic or PCB canvas via generateIndicatorMarkers to pinpoint risky or extended-part components.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Optional explicit JLCEDA sessionId"),
+        designators: z.array(z.string()).default([]).describe("Designators to highlight on canvas, e.g. ['C1', 'U1', 'R1']"),
+        level: z.enum(["error", "warn", "info"]).default("warn").describe("Marker severity color/shape"),
+        canvas: z.enum(["schematic", "pcb"]).default("schematic").describe("Target canvas to highlight"),
+        zoom: z.boolean().default(true).describe("Auto-zoom canvas to highlighted markers"),
+        clearOnly: z.boolean().default(false).describe("If true, removes existing indicator markers instead of drawing"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+      },
+    },
+    async ({ sessionId, designators, level, canvas, zoom, clearOnly }) => {
+      try {
+        if (clearOnly) {
+          const cleared = await clearLiveGuiHighlights({ sessionId });
+          return {
+            content: [
+              { type: "text", text: `Cleared live canvas indicator markers (removed=${cleared.removed}).` },
+              { type: "text", text: `\n\`\`\`json\n${JSON.stringify(cleared, null, 2)}\n\`\`\`` },
+            ],
+          };
+        }
+        const result = await highlightLiveGuiComponents({
+          sessionId,
+          items: designators.map((d) => ({ designator: d, level })),
+          canvas,
+          zoom,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Highlighted ${result.highlightedDesignators.length} components on live ${result.canvas} (${result.pageName}): ${result.highlightedDesignators.join(", ") || "none matched"}.`,
+            },
+            { type: "text", text: `\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`` },
           ],
         };
       } catch (err) {

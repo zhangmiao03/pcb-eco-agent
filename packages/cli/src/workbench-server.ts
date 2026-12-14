@@ -4,11 +4,14 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   auditLockedZoneDrift,
+  CURATED_VENDOR_MODELS,
   DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
   FROZEN_HARNESS_MCP_TOOLS,
   GLOBAL_MODEL_VENDORS,
+  listVendorModels,
   planL2CrossModelEco,
+  runVisualHardwareAudit,
   solveBasicPartFeedbackDivider,
   type ApprovalResolutionDecision,
   type BomDiagnosticReport,
@@ -16,13 +19,18 @@ import {
   type GlobalModelVendorId,
   type HarnessExecutionPolicy,
   type L2CrossModelInput,
+  type ReasoningEffortLevel,
 } from "@pcb-eco/core";
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
+  captureLiveCanvasPreview,
+  clearLiveGuiHighlights,
   enrichBomParts,
   executeL1EcoApply,
   executeL2CrossModelEco,
   executeMultiVariantDerive,
+  highlightLiveGuiComponents,
+  listLiveEdaSessions,
   readEprj3Project,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
@@ -47,7 +55,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, x-api-key",
   });
   res.end(body);
 }
@@ -396,7 +404,7 @@ export async function startWorkbenchServer(options: {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Headers": "Content-Type, x-api-key",
       });
       res.end();
       return;
@@ -416,6 +424,7 @@ export async function startWorkbenchServer(options: {
         const vendors = Object.values(GLOBAL_MODEL_VENDORS).map((v) => ({
           ...v,
           apiKeyConfigured: Boolean(process.env[v.envApiKey]),
+          curatedModels: CURATED_VENDOR_MODELS[v.id] ?? [],
         }));
         sendJson(res, 200, {
           workspace: {
@@ -559,6 +568,10 @@ export async function startWorkbenchServer(options: {
               ? (body.vendor as GlobalModelVendorId | "deterministic")
               : "deterministic",
           model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+          effort:
+            body.effort === "low" || body.effort === "high" || body.effort === "max"
+              ? (body.effort as ReasoningEffortLevel)
+              : undefined,
           baseUrl:
             typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
           sessionApiKey: typeof body.sessionApiKey === "string" ? body.sessionApiKey : undefined,
@@ -666,6 +679,131 @@ export async function startWorkbenchServer(options: {
 
       if (method === "GET" && pathname === "/api/v1/bench/artifacts") {
         sendJson(res, 200, { artifacts: harness.listArtifacts() });
+        return;
+      }
+
+      // Dynamic Model Discovery for all 10 Global Vendors (P0-2)
+      const vendorModelsMatch = pathname.match(/^\/api\/v1\/vendors\/([^/]+)\/models$/);
+      if (method === "GET" && vendorModelsMatch) {
+        const vendorId = decodeURIComponent(vendorModelsMatch[1]) as GlobalModelVendorId;
+        if (!GLOBAL_MODEL_VENDORS[vendorId]) {
+          sendJson(res, 404, { error: `Unknown vendor: ${vendorId}` });
+          return;
+        }
+        const headerKey = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined;
+        const baseUrl = parsedUrl.searchParams.get("baseUrl") ?? undefined;
+        const result = await listVendorModels({
+          vendor: vendorId,
+          apiKey: headerKey,
+          baseUrl: baseUrl || undefined,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // Live JLCEDA Pro GUI Sessions & Attach / Highlight / Visual Audit (P0-1 + P0-2)
+      if (method === "GET" && pathname === "/api/v1/eda/sessions") {
+        const status = await listLiveEdaSessions();
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/attach") {
+        const body = await readJsonBody(req);
+        const attached = await harness.attachLiveEdaConversation({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          target: (body.target as EcoVariantTarget | undefined) ?? "smt-costdown",
+          capturePreview: body.capturePreview !== false,
+          runVisualAudit: body.runVisualAudit !== false,
+          vendor:
+            typeof body.vendor === "string"
+              ? (body.vendor as GlobalModelVendorId | "deterministic")
+              : undefined,
+          model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+          effort:
+            body.effort === "low" || body.effort === "high" || body.effort === "max"
+              ? (body.effort as ReasoningEffortLevel)
+              : undefined,
+          sessionApiKey: typeof body.sessionApiKey === "string" ? body.sessionApiKey : undefined,
+          baseUrl: typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
+        });
+        sendJson(res, 201, attached);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/highlight") {
+        const body = await readJsonBody(req);
+        if (body.clearOnly) {
+          const cleared = await clearLiveGuiHighlights({
+            sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          });
+          sendJson(res, 200, { cleared });
+          return;
+        }
+        const rawItems = Array.isArray(body.items)
+          ? (body.items as Array<{ designator: string; level?: "error" | "warn" | "info"; reason?: string }>)
+          : Array.isArray(body.designators)
+            ? (body.designators as string[]).map((d) => ({
+                designator: String(d),
+                level: (body.level === "error" || body.level === "info" ? body.level : "warn") as
+                  | "error"
+                  | "warn"
+                  | "info",
+              }))
+            : [];
+        const result = await highlightLiveGuiComponents({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          items: rawItems,
+          canvas: body.canvas === "pcb" ? "pcb" : "schematic",
+          zoom: body.zoom !== false,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/visual-audit") {
+        const body = await readJsonBody(req);
+        const captured = await captureLiveCanvasPreview({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          canvas:
+            body.canvas === "pcb" || body.canvas === "schematic" ? body.canvas : "active",
+          zoomToFit: body.zoomToFit !== false,
+        });
+        const vendor = (
+          typeof body.vendor === "string" && body.vendor !== "deterministic"
+            ? body.vendor
+            : "deepseek"
+        ) as GlobalModelVendorId;
+        const report = await runVisualHardwareAudit({
+          vendor,
+          model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+          apiKey: typeof body.sessionApiKey === "string" ? body.sessionApiKey : undefined,
+          baseUrl: typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
+          effort:
+            body.effort === "low" || body.effort === "high" || body.effort === "max"
+              ? (body.effort as ReasoningEffortLevel)
+              : "low",
+          docType: captured.docType,
+          pageName: captured.pageName,
+          image: {
+            mimeType: captured.mimeType,
+            base64: captured.base64,
+            label: captured.pageName,
+          },
+          contextSummary: typeof body.contextSummary === "string" ? body.contextSummary : `实时画布 (${captured.pageName})`,
+        });
+        sendJson(res, 200, {
+          capture: {
+            sessionId: captured.sessionId,
+            docType: captured.docType,
+            pageName: captured.pageName,
+            mimeType: captured.mimeType,
+            byteLength: captured.byteLength,
+            capturedAt: captured.capturedAt,
+            dataUrl: `data:${captured.mimeType};base64,${captured.base64}`,
+          },
+          visualAudit: report,
+        });
         return;
       }
 

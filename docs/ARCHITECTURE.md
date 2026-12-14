@@ -96,6 +96,9 @@ flowchart TB
 | `PCB_Drc.checkDetailed` | ✅ 实测通过；存在检查失败规则时抛 `INCOMPLETE_RESULT` | 捕获 `INCOMPLETE_RESULT` 视为未通过，拒绝误放行 |
 | `DMT_Project.createProject(..., "eprj3")` | ✅ 实测通过；新建工程会异步生成默认 `Schematic1/P1.esch2` 与 `PCB1.epcb2`，若不等同步就再调 `createBoard()` 会导致 `原理图名称不唯一` | 创建后轮询 `getAllSchematicsInfo()` 等待默认图页就绪，禁止盲目重复建板 |
 | `format validate` | ✅ `P1.esch2` 实测 `formatOk: true, error: 0`；默认空 `PCB1.epcb2` 报 `SCHEMA_REQUIRED: 4`（空板框/画布基元缺省） | 针对 `.esch2` 与完整 `.epcb2` 工程做严格校验并记录基线差异 |
+| `DMT_EditorControl.generateIndicatorMarkers` / `removeIndicatorMarkers` | ✅ 实测通过：可在当前打开的原理图（`0.01inch`）或 PCB（`mil`）画布上绘制非破坏性高亮圆/矩形指示框并自动缩放定位，支持一键清除 | 支撑 `eco_highlight_live_canvas` 与工作台「在嘉立创画布高亮标出」联动，0 改动源文件 |
+| `DMT_EditorControl.getCurrentRenderedAreaImage` | ✅ 实测通过：返回当前画布渲染区域 `image/png` `Blob`（在 22 颗器件原理图上实测输出 `180.7 KB` 清晰 PNG） | 支撑 Live GUI 画布快照预览与 `DeepSeek-V4.1-Flash` 多模态视觉 `HardwareAudit/v1` |
+| `SCH_PrimitiveComponent.getAll("part")` | ✅ 实测通过（须先 `openDocument(pageUuid)` 激活图页，且 `ISCH_PrimitiveComponent.getState_*` 为同步 getter） | 支撑 `live-gui-bridge.ts` 只读挂载 `origin: "user"` 窗口并在 `finally` 中恢复原激活标签页 |
 
 ---
 
@@ -106,8 +109,8 @@ Web 工作台采用三栏式 **Agent Harness 交付架构**（左侧可折叠任
 1. **资源与可恢复状态机**：`Conversation -> Message / Run -> RunEvent (SSE) -> Approval -> Immutable Artifact`。
    - `Run` 状态流转：`queued -> running -> waiting_approval -> running -> reviewing -> completed | blocked | rolled_back | failed`。
 2. **每 Run 冻结 MCP 工具合同（`tools_allow`）与 Fail-Closed 供应商边界**：
-   - 每个 `Run` 启动时冻结精确的 6 个 MCP 工具白名单（`eco_diagnose_eprj3`、`eco_solve_feedback_divider`、`eco_plan_and_apply_l2`、`eco_apply_l1_costdown`、`eco_derive_variants`、`eco_verify_three_way`）；
-   - 模型可见性与密钥就绪态严格解耦：若用户选择未配置 API Key 的模型厂商，Harness 直接显式阻断并说明原因，**绝不静默回退到其他模型供应商**。
+   - 每个 `Run` 启动时冻结精确的 **8 个** MCP 工具白名单（`eco_diagnose_eprj3`、`eco_solve_feedback_divider`、`eco_plan_and_apply_l2`、`eco_apply_l1_costdown`、`eco_derive_variants`、`eco_verify_three_way`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`）；
+   - 模型可见性与密钥就绪态严格解耦：若用户选择未配置 API Key 的模型厂商，Harness 直接显式阻断并说明原因，**绝不静默回退到其他模型供应商**；通过 `GET /api/v1/vendors/:id/models` 动态拉取各厂商最新模型（默认启用 `DeepSeek-V4.1-Flash` 1M 多模态模型并支持 `effort: low|high|max`）。
 3. **`ExecutionPlan/v1` 审批暂停与恢复（Pause & Resume）**：
    - 涉及 `.eprj3` 改图的高风险操作默认生成含红绿 Diff 预览与锁定区清单的 `ExecutionPlan/v1`，发出 `approval.required` 事件并暂停；用户批准后通过 `POST /api/v1/runs/:id/resume` 恢复同一 `Run`。
 4. **`HardwareAudit/v1` SHA-256 绑定独立交付核对**：

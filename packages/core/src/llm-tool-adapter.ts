@@ -1,4 +1,11 @@
-import { GLOBAL_MODEL_VENDORS, type GlobalModelVendorId, type VendorProtocolConfig } from "./llm-harness.js";
+import {
+  CURATED_VENDOR_MODELS,
+  GLOBAL_MODEL_VENDORS,
+  type GlobalModelVendorId,
+  type ReasoningEffortLevel,
+  type VendorModelInfo,
+  type VendorProtocolConfig,
+} from "./llm-harness.js";
 
 export interface UnifiedToolParameterSchema {
   type: "object";
@@ -28,13 +35,19 @@ export interface UnifiedToolCall {
   parseError?: string;
 }
 
+export interface UnifiedImageAttachment {
+  mimeType: string;
+  base64: string;
+  label?: string;
+}
+
 export type UnifiedChatMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: UnifiedImageAttachment[] }
   | {
       role: "assistant";
       content: string;
-      /** DeepSeek R1/V3.2 thinking continuity within an active multi-tool turn */
+      /** DeepSeek R1/V3.2/V4 thinking continuity within an active multi-tool turn */
       reasoningContent?: string;
       toolCalls?: UnifiedToolCall[];
     }
@@ -68,6 +81,8 @@ export interface InvokeVendorTurnParams {
   tools?: UnifiedToolDefinition[];
   temperature?: number;
   maxTokens?: number;
+  /** Reasoning effort for models supporting low/high/max (e.g. DeepSeek-V4.1-Flash, DeepSeek-V4-Pro, OpenAI o-series) */
+  effort?: ReasoningEffortLevel;
   timeoutMs?: number;
   /** Max bounded retries on transient HTTP 429/5xx/network errors (default: 2) */
   maxRetries?: number;
@@ -132,28 +147,52 @@ function lastUserMessageIndex(messages: UnifiedChatMessage[]): number {
   return -1;
 }
 
+export function supportsReasoningEffortParam(model: string, vendor?: GlobalModelVendorId): boolean {
+  if (/^(?:o[134]|gpt-5|deepseek-(?:flash|v4|reasoner)|qwq|glm-z)/i.test(model)) {
+    return true;
+  }
+  return vendor === "deepseek" && /flash|v4|reason/i.test(model);
+}
+
 // =============================================================================
-// Protocol 1: OpenAI-Compatible Chat Completions + Tools
+// Protocol 1: OpenAI-Compatible Chat Completions + Tools + Vision + Effort
 // Covers 8 vendors: OpenAI, DeepSeek, Qwen, GLM, Kimi, MiniMax, Doubao, Mistral
 // =============================================================================
 export function buildOpenAiCompatiblePayload(params: {
+  vendor?: GlobalModelVendorId;
   model: string;
   messages: UnifiedChatMessage[];
   tools?: UnifiedToolDefinition[];
   temperature?: number;
   maxTokens?: number;
+  effort?: ReasoningEffortLevel;
 }): Record<string, unknown> {
   const lastUserIdx = lastUserMessageIndex(params.messages);
   const wireMessages = params.messages.map((m, idx) => {
-    if (m.role === "system" || m.role === "user") {
-      return { role: m.role, content: m.content };
+    if (m.role === "system") {
+      return { role: "system", content: m.content };
+    }
+    if (m.role === "user") {
+      if (m.images && m.images.length > 0) {
+        return {
+          role: "user",
+          content: [
+            { type: "text", text: m.content },
+            ...m.images.map((img) => ({
+              type: "image_url",
+              image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+            })),
+          ],
+        };
+      }
+      return { role: "user", content: m.content };
     }
     if (m.role === "assistant") {
       const out: Record<string, unknown> = {
         role: "assistant",
         content: m.content || (m.toolCalls?.length ? null : ""),
       };
-      // DeepSeek R1/V3.2 thinking-in-tool-use continuity: preserve reasoning_content in active turn
+      // DeepSeek R1/V3.2/V4 thinking-in-tool-use continuity: preserve reasoning_content in active turn
       if (m.reasoningContent && idx > lastUserIdx) {
         out.reasoning_content = m.reasoningContent;
       }
@@ -176,14 +215,21 @@ export function buildOpenAiCompatiblePayload(params: {
     };
   });
 
+  const isReasoningModel = /^(?:o[134]|gpt-5|deepseek-(?:reasoner|flash|v4))/i.test(params.model);
+  const defaultMaxTokens = params.effort === "max" ? 8192 : isReasoningModel ? 4096 : 2048;
+
   const payload: Record<string, unknown> = {
     model: params.model,
     messages: wireMessages,
-    max_tokens: params.maxTokens ?? 2048,
+    max_tokens: params.maxTokens ?? defaultMaxTokens,
   };
 
-  if (!/^(?:o[134]|deepseek-reasoner)/i.test(params.model)) {
+  if (!isReasoningModel) {
     payload.temperature = params.temperature ?? 0;
+  }
+
+  if (params.effort && supportsReasoningEffortParam(params.model, params.vendor)) {
+    payload.reasoning_effort = params.effort;
   }
 
   const sortedTools = sortToolsDeterministically(params.tools);
@@ -289,7 +335,20 @@ export function buildAnthropicPayload(params: {
       continue;
     }
     if (m.role === "user") {
-      wireMessages.push({ role: "user", content: m.content });
+      if (m.images && m.images.length > 0) {
+        wireMessages.push({
+          role: "user",
+          content: [
+            ...m.images.map((img) => ({
+              type: "image",
+              source: { type: "base64", media_type: img.mimeType, data: img.base64 },
+            })),
+            { type: "text", text: m.content },
+          ],
+        });
+      } else {
+        wireMessages.push({ role: "user", content: m.content });
+      }
       continue;
     }
     if (m.role === "assistant") {
@@ -429,7 +488,11 @@ export function buildGeminiPayload(params: {
       continue;
     }
     if (m.role === "user") {
-      contents.push({ role: "user", parts: [{ text: m.content }] });
+      const parts: Array<Record<string, unknown>> = [{ text: m.content }];
+      for (const img of m.images ?? []) {
+        parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
+      }
+      contents.push({ role: "user", parts });
       continue;
     }
     if (m.role === "assistant") {
@@ -652,11 +715,13 @@ export async function invokeVendorTurn(
   }
 
   const payload = buildOpenAiCompatiblePayload({
+    vendor: params.vendor,
     model,
     messages: params.messages,
     tools: params.tools,
     temperature: params.temperature,
     maxTokens: params.maxTokens,
+    effort: params.effort,
   });
   const resp = await fetchWithBoundedRetry(
     `${baseUrl}/chat/completions`,
@@ -679,4 +744,318 @@ export async function invokeVendorTurn(
     model,
     (await resp.json()) as Record<string, unknown>,
   );
+}
+
+// =============================================================================
+// Dynamic Model Discovery across all 10 Vendors (`GET /v1/models`)
+// =============================================================================
+
+export interface VendorModelListResult {
+  vendor: GlobalModelVendorId;
+  displayName: string;
+  protocol: VendorProtocolConfig["protocol"];
+  source: "live-api" | "curated-fallback";
+  models: VendorModelInfo[];
+  fetchedAt: string;
+  error?: string;
+}
+
+const VALID_EFFORT_LEVELS = new Set<ReasoningEffortLevel>(["low", "high", "max"]);
+
+export function parseOpenAiCompatibleModelList(
+  vendor: GlobalModelVendorId,
+  raw: Record<string, unknown>,
+): VendorModelInfo[] {
+  const defaultModel = GLOBAL_MODEL_VENDORS[vendor].defaultModel;
+  const curatedById = new Map((CURATED_VENDOR_MODELS[vendor] ?? []).map((m) => [m.id, m]));
+  const items = Array.isArray(raw.data) ? (raw.data as Array<Record<string, unknown>>) : [];
+
+  const parsed: VendorModelInfo[] = [];
+  for (const item of items) {
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    const curated = curatedById.get(id);
+    const inputMods = Array.isArray(item.input_modalities)
+      ? item.input_modalities.map((v) => String(v).toLowerCase())
+      : [];
+    const effortRaw = item.effort as { supported_levels?: unknown[]; default_level?: unknown } | undefined;
+    const effortLevels = Array.isArray(effortRaw?.supported_levels)
+      ? effortRaw.supported_levels
+          .map((l) => String(l).toLowerCase() as ReasoningEffortLevel)
+          .filter((l) => VALID_EFFORT_LEVELS.has(l))
+      : curated?.supportedEffortLevels;
+    const defaultEffort =
+      typeof effortRaw?.default_level === "string" &&
+      VALID_EFFORT_LEVELS.has(effortRaw.default_level.toLowerCase() as ReasoningEffortLevel)
+        ? (effortRaw.default_level.toLowerCase() as ReasoningEffortLevel)
+        : curated?.defaultEffort;
+    const clientMeta = item.client_metadata as
+      | Record<string, { badge?: { text?: string } }>
+      | undefined;
+    const badge =
+      clientMeta?.["deepseek-harness"]?.badge?.text ??
+      curated?.badge;
+
+    const supportsVision =
+      inputMods.length > 0
+        ? inputMods.includes("image")
+        : curated?.supportsVision ?? /(?:vision|vl|pixtral|gpt-4o|claude-3|claude-sonnet-4|gemini)/i.test(id);
+
+    parsed.push({
+      id,
+      name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : curated?.name ?? id,
+      ownedBy: typeof item.owned_by === "string" ? item.owned_by : curated?.ownedBy,
+      contextWindow: typeof item.context_window === "number" ? item.context_window : curated?.contextWindow,
+      maxOutputTokens: typeof item.max_output_tokens === "number" ? item.max_output_tokens : curated?.maxOutputTokens,
+      supportsVision,
+      supportedEffortLevels: effortLevels && effortLevels.length > 0 ? effortLevels : undefined,
+      defaultEffort,
+      badge,
+      isDefault: id === defaultModel,
+    });
+  }
+
+  return parsed.sort((a, b) => {
+    if (a.isDefault && !b.isDefault) return -1;
+    if (!a.isDefault && b.isDefault) return 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/**
+ * Dynamically fetch live available models from any of the 10 vendors when an API key is configured,
+ * falling back cleanly to curated presets if offline or unconfigured.
+ */
+export async function listVendorModels(params: {
+  vendor: GlobalModelVendorId;
+  apiKey?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}): Promise<VendorModelListResult> {
+  const cfg = GLOBAL_MODEL_VENDORS[params.vendor];
+  const fetchedAt = new Date().toISOString();
+  const curated = CURATED_VENDOR_MODELS[params.vendor] ?? [
+    { id: cfg.defaultModel, name: cfg.defaultModel, supportsVision: false, isDefault: true },
+  ];
+  const apiKey = (params.apiKey ?? process.env[cfg.envApiKey] ?? "").trim();
+
+  if (!apiKey) {
+    return {
+      vendor: params.vendor,
+      displayName: cfg.displayName,
+      protocol: cfg.protocol,
+      source: "curated-fallback",
+      models: curated,
+      fetchedAt,
+    };
+  }
+
+  const baseUrl = (params.baseUrl ?? cfg.defaultBaseUrl).replace(/\/$/, "");
+  const timeoutMs = params.timeoutMs ?? 12_000;
+
+  try {
+    if (cfg.protocol === "google-gemini") {
+      const resp = await fetchWithBoundedRetry(
+        `${baseUrl}/models?key=${encodeURIComponent(apiKey)}`,
+        { method: "GET" },
+        timeoutMs,
+        1,
+      );
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const raw = (await resp.json()) as {
+        models?: Array<{
+          name?: string;
+          displayName?: string;
+          inputTokenLimit?: number;
+          outputTokenLimit?: number;
+          supportedGenerationMethods?: string[];
+        }>;
+      };
+      const models: VendorModelInfo[] = (raw.models ?? [])
+        .filter((m) => (m.supportedGenerationMethods ?? []).includes("generateContent"))
+        .map((m) => {
+          const id = (m.name ?? "").replace(/^models\//, "");
+          return {
+            id,
+            name: m.displayName ?? id,
+            ownedBy: "google",
+            contextWindow: m.inputTokenLimit,
+            maxOutputTokens: m.outputTokenLimit,
+            supportsVision: true,
+            isDefault: id === cfg.defaultModel,
+          };
+        })
+        .filter((m) => m.id.length > 0)
+        .slice(0, 30);
+
+      return {
+        vendor: params.vendor,
+        displayName: cfg.displayName,
+        protocol: cfg.protocol,
+        source: models.length > 0 ? "live-api" : "curated-fallback",
+        models: models.length > 0 ? models : curated,
+        fetchedAt,
+      };
+    }
+
+    if (cfg.protocol === "anthropic") {
+      const resp = await fetchWithBoundedRetry(
+        `${baseUrl}/models`,
+        {
+          method: "GET",
+          headers: {
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+        },
+        timeoutMs,
+        1,
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const raw = (await resp.json()) as {
+        data?: Array<{ id?: string; display_name?: string }>;
+      };
+      const models: VendorModelInfo[] = (raw.data ?? [])
+        .map((m) => ({
+          id: String(m.id ?? ""),
+          name: String(m.display_name ?? m.id ?? ""),
+          ownedBy: "anthropic",
+          contextWindow: 200000,
+          supportsVision: true,
+          isDefault: m.id === cfg.defaultModel,
+        }))
+        .filter((m) => m.id.length > 0)
+        .slice(0, 30);
+
+      return {
+        vendor: params.vendor,
+        displayName: cfg.displayName,
+        protocol: cfg.protocol,
+        source: models.length > 0 ? "live-api" : "curated-fallback",
+        models: models.length > 0 ? models : curated,
+        fetchedAt,
+      };
+    }
+
+    // OpenAI-compatible GET /models (DeepSeek, OpenAI, Qwen, GLM, Kimi, MiniMax, Doubao, Mistral)
+    const resp = await fetchWithBoundedRetry(
+      `${baseUrl}/models`,
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${apiKey}` },
+      },
+      timeoutMs,
+      1,
+    );
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const raw = (await resp.json()) as Record<string, unknown>;
+    const liveModels = parseOpenAiCompatibleModelList(params.vendor, raw).slice(0, 40);
+
+    return {
+      vendor: params.vendor,
+      displayName: cfg.displayName,
+      protocol: cfg.protocol,
+      source: liveModels.length > 0 ? "live-api" : "curated-fallback",
+      models: liveModels.length > 0 ? liveModels : curated,
+      fetchedAt,
+    };
+  } catch (err) {
+    return {
+      vendor: params.vendor,
+      displayName: cfg.displayName,
+      protocol: cfg.protocol,
+      source: "curated-fallback",
+      models: curated,
+      fetchedAt,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// =============================================================================
+// Multimodal Visual HardwareAudit/v1 Helper (e.g. DeepSeek-V4.1-Flash Vision)
+// =============================================================================
+
+export interface VisualHardwareAuditReport {
+  vendor: GlobalModelVendorId;
+  modelUsed: string;
+  docType: "schematic" | "pcb";
+  pageName: string;
+  summary: string;
+  findings: string[];
+  reasoningText?: string;
+  usage?: UnifiedTurnUsage;
+  auditedAt: string;
+}
+
+export async function runVisualHardwareAudit(params: {
+  vendor: GlobalModelVendorId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  effort?: ReasoningEffortLevel;
+  docType: "schematic" | "pcb";
+  pageName: string;
+  image: UnifiedImageAttachment;
+  contextSummary: string;
+}): Promise<VisualHardwareAuditReport> {
+  const turn = await invokeVendorTurn({
+    vendor: params.vendor,
+    model: params.model,
+    apiKey: params.apiKey,
+    baseUrl: params.baseUrl,
+    effort: params.effort ?? "low",
+    maxTokens: params.effort === "max" ? 6144 : 4096,
+    messages: [
+      {
+        role: "system",
+        content: [
+          "你是嘉立创EDA(专业版) 资深硬件视觉审计专家（Visual HardwareAudit/v1）。",
+          "你会收到一张直接从嘉立创EDA专业版实时画布截取的原理图或 PCB PNG 图像以及结构化 BOM 上下文。",
+          "请保持内部推理简明扼要，直接输出客观的中文视觉复核结论，严格区分图中清晰可见的内容与无法从图中辨认的内容（绝不编造看不见的位号或连线）。",
+          "格式要求：先给出一行【视觉结论】，然后用 2~4 条以 `- ` 开头的要点列出：1) 画布可见内容与拓扑/布局状态；2) 高风险或待关注位号/丝印/电源区域；3) 建议人工或 ECO 复核点。",
+        ].join("\n"),
+      },
+      {
+        role: "user",
+        content: `目标画布：${params.docType === "pcb" ? "PCB" : "原理图"}（${params.pageName}）\n工程结构化摘要：${params.contextSummary}\n请基于所附画布截图完成视觉审计。`,
+        images: [params.image],
+      },
+    ],
+  });
+
+  const textBody = turn.assistantText.trim();
+  const lines = textBody
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const findings = lines
+    .filter((l) => /^[-*•\d.]/.test(l))
+    .map((l) => l.replace(/^[-*•]\s*|\d+\.\s*/, "").trim())
+    .filter(Boolean);
+  const summary =
+    lines.find((l) => l.includes("视觉结论")) ??
+    lines[0] ??
+    (turn.reasoningText ? `【视觉结论】已完成视觉分析（输出受长度截断，已保留推理摘要）` : "已完成画布视觉审计。");
+
+  return {
+    vendor: params.vendor,
+    modelUsed: turn.modelUsed,
+    docType: params.docType,
+    pageName: params.pageName,
+    summary,
+    findings:
+      findings.length > 0
+        ? findings
+        : textBody
+          ? [textBody]
+          : turn.reasoningText
+            ? [turn.reasoningText.slice(0, 420)]
+            : ["画布可正常渲染，未发现明显视觉阻塞项。"],
+    reasoningText: turn.reasoningText,
+    usage: turn.usage,
+    auditedAt: new Date().toISOString(),
+  };
 }

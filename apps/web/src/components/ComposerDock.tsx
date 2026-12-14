@@ -1,16 +1,23 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUp,
   Blocks,
   Cpu,
+  Eye,
   FolderOpen,
+  Link2,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import type {
   HarnessExecutionPolicy,
+  LiveEdaConnectionStatus,
+  ReasoningEffortLevel,
   StarterScenario,
   VendorInfo,
+  VendorModelInfo,
 } from "../types";
 
 interface Props {
@@ -24,15 +31,25 @@ interface Props {
   onVendorChange: (vendor: string) => void;
   modelOverride: string;
   onModelOverrideChange: (model: string) => void;
+  effort: ReasoningEffortLevel;
+  onEffortChange: (effort: ReasoningEffortLevel) => void;
   baseUrlOverride: string;
   onBaseUrlOverrideChange: (url: string) => void;
   sessionApiKey: string;
   onSessionApiKeyChange: (key: string) => void;
   vendors: VendorInfo[];
+  vendorModels: VendorModelInfo[];
+  vendorModelsSource?: "live-api" | "curated-fallback";
+  loadingModels?: boolean;
+  onRefreshModels?: () => void;
+  liveEdaStatus?: LiveEdaConnectionStatus | null;
+  attachingLiveEda?: boolean;
+  onAttachLiveEda?: () => void;
   frozenTools: string[];
   starters: StarterScenario[];
   disabled?: boolean;
   placeholder?: string;
+  popoverPlacement?: "up" | "down";
   onSubmit: () => void;
 }
 
@@ -41,6 +58,18 @@ const POLICY_LABELS: Record<HarnessExecutionPolicy, string> = {
   auto_execute: "自动执行",
   read_only: "仅只读诊断",
 };
+
+const EFFORT_LABELS: Record<ReasoningEffortLevel, string> = {
+  low: "低速快响 (low)",
+  high: "深度推理 (high)",
+  max: "极致推演 (max)",
+};
+
+function formatCtx(ctx?: number): string {
+  if (!ctx) return "";
+  if (ctx >= 1_000_000) return "1M";
+  return `${Math.round(ctx / 1000)}K`;
+}
 
 export function ComposerDock({
   prompt,
@@ -53,38 +82,75 @@ export function ComposerDock({
   onVendorChange,
   modelOverride,
   onModelOverrideChange,
+  effort,
+  onEffortChange,
   baseUrlOverride,
   onBaseUrlOverrideChange,
   sessionApiKey,
   onSessionApiKeyChange,
   vendors,
+  vendorModels,
+  vendorModelsSource,
+  loadingModels,
+  onRefreshModels,
+  liveEdaStatus,
+  attachingLiveEda,
+  onAttachLiveEda,
   frozenTools,
   starters,
   disabled,
   placeholder,
+  popoverPlacement = "up",
   onSubmit,
 }: Props) {
   const [openPopover, setOpenPopover] = useState<"project" | "policy" | "model" | "mcp" | null>(
     null,
   );
 
+  useEffect(() => {
+    if (!openPopover) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenPopover(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openPopover]);
+
+  const popoverCls = `popover-card ${popoverPlacement === "down" ? "down" : ""}`;
+
   const selectedVendorObj = vendors.find((v) => v.id === vendor);
+  const effectiveModelId = modelOverride.trim() || selectedVendorObj?.defaultModel || "";
+  const activeModelMeta =
+    vendorModels.find((m) => m.id === effectiveModelId) ??
+    selectedVendorObj?.curatedModels?.find((m) => m.id === effectiveModelId);
+
   const vendorLabel =
     vendor === "deterministic"
       ? "确定性工程内核"
-      : selectedVendorObj?.displayName.split("（")[0] ?? vendor;
+      : `${selectedVendorObj?.displayName.split("（")[0] ?? vendor} · ${
+          activeModelMeta?.name ?? effectiveModelId
+        }${activeModelMeta?.supportedEffortLevels ? ` · ${effort}` : ""}`;
 
   const shortProject = projectPath
-    ? projectPath.split("/").slice(-2).join("/")
+    ? projectPath.startsWith("live-eda://")
+      ? `⚡ ${projectPath.split("/").slice(-1)[0] || "Live EDA"}`
+      : projectPath.split("/").slice(-2).join("/")
     : "未绑定 .eprj3";
+
+  const liveUserSession = liveEdaStatus?.sessions.find(
+    (s) => s.sessionId === liveEdaStatus.preferredUserSessionId,
+  );
+  const liveWindowTitle = liveUserSession?.title
+    ? liveUserSession.title.split("|")[0].trim()
+    : null;
 
   return (
     <div className="composer-wrap">
       {/* Popover: Project Path Switcher */}
       {openPopover === "project" && (
-        <div className="popover-card">
+        <div className={popoverCls}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
-            绑定目标嘉立创EDA工程 (.eprj3)
+            绑定目标嘉立创EDA工程 (.eprj3) 或直连实时窗口
           </div>
           <input
             className="input mono"
@@ -92,6 +158,31 @@ export function ComposerDock({
             onChange={(e) => onProjectPathChange(e.target.value)}
             placeholder="/path/to/project.eprj3"
           />
+          {liveEdaStatus?.connected && liveUserSession && onAttachLiveEda && (
+            <button
+              type="button"
+              className="plan-btn plan-btn-primary"
+              style={{
+                width: "100%",
+                marginTop: 8,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                borderRadius: 8,
+              }}
+              disabled={attachingLiveEda}
+              onClick={() => {
+                setOpenPopover(null);
+                onAttachLiveEda();
+              }}
+            >
+              <Link2 size={13} />
+              {attachingLiveEda
+                ? "正在读取嘉立创实时窗口..."
+                : `直连读取当前窗口：${liveWindowTitle ?? liveUserSession.sessionId.slice(0, 8)}`}
+            </button>
+          )}
           <div style={{ fontSize: 11.5, color: "var(--ink-3)", margin: "10px 0 6px" }}>
             快捷切换内置真机工程：
           </div>
@@ -119,7 +210,7 @@ export function ComposerDock({
 
       {/* Popover: Execution Policy (+ Menu) */}
       {openPopover === "policy" && (
-        <div className="popover-card" style={{ width: 320 }}>
+        <div className={popoverCls} style={{ width: 320 }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
             Harness 执行与审批策略
           </div>
@@ -164,15 +255,15 @@ export function ComposerDock({
         </div>
       )}
 
-      {/* Popover: Model & BYOK Selector (MiiMiao Provider Boundary) */}
+      {/* Popover: Model & BYOK Selector (10 Vendors + Live /v1/models + Effort) */}
       {openPopover === "model" && (
-        <div className="popover-card">
+        <div className={popoverCls} style={{ width: 470 }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-            选择推理模型（遵循 Fail-Closed 边界，未配密钥不静默回退）
+            选择全球 10 家模型厂商（动态模型发现 · Fail-Closed 不静默回退）
           </div>
           <div
             style={{
-              maxHeight: 210,
+              maxHeight: 175,
               overflowY: "auto",
               display: "flex",
               flexDirection: "column",
@@ -228,21 +319,140 @@ export function ComposerDock({
               );
             })}
           </div>
+
           {vendor !== "deterministic" && (
-            <div style={{ borderTop: "1px solid var(--border-light)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-              <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
-                协议：<span className="mono">{selectedVendorObj?.protocol}</span> · 可覆盖模型/网关或填临时密钥（不落盘）：
+            <div
+              style={{
+                borderTop: "1px solid var(--border-light)",
+                paddingTop: 10,
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              {/* Dynamic Model Selector Pills */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--ink-2)" }}>
+                  可用模型（
+                  {vendorModelsSource === "live-api" ? "Live /v1/models 实时拉取" : "内置推荐列表"}）
+                </span>
+                {onRefreshModels && (
+                  <button
+                    type="button"
+                    className="c-chip"
+                    style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                    onClick={onRefreshModels}
+                    disabled={loadingModels}
+                  >
+                    <RefreshCw size={11} />
+                    {loadingModels ? "拉取中..." : "刷新模型"}
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {(vendorModels.length > 0
+                  ? vendorModels
+                  : selectedVendorObj?.curatedModels ?? []
+                )
+                  .slice(0, 8)
+                  .map((m) => {
+                    const isActive = effectiveModelId === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`c-chip ${isActive ? "active" : ""}`}
+                        style={{
+                          height: "auto",
+                          padding: "5px 9px",
+                          fontSize: 11.5,
+                          borderColor: isActive ? "var(--ink)" : undefined,
+                          background: isActive ? "#18181b" : "#fafafa",
+                          color: isActive ? "#ffffff" : "var(--ink-2)",
+                        }}
+                        onClick={() => onModelOverrideChange(m.id)}
+                      >
+                        <span>{m.name}</span>
+                        {m.contextWindow ? (
+                          <span className="mono" style={{ opacity: 0.75, fontSize: 10.5 }}>
+                            {formatCtx(m.contextWindow)}
+                          </span>
+                        ) : null}
+                        {m.supportsVision ? (
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 2,
+                              fontSize: 10.5,
+                              opacity: 0.9,
+                            }}
+                            title="支持多模态画布视觉审计"
+                          >
+                            <Eye size={10} />
+                            视觉
+                          </span>
+                        ) : null}
+                        {m.badge ? (
+                          <span className="mono" style={{ fontSize: 10, opacity: 0.8 }}>
+                            #{m.badge}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {/* Reasoning Effort Segmented Selector (e.g. DeepSeek-V4.1-Flash / V4-Pro) */}
+              {activeModelMeta?.supportedEffortLevels &&
+                activeModelMeta.supportedEffortLevels.length > 0 && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        color: "var(--ink-3)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                      }}
+                    >
+                      <Sparkles size={11} />
+                      推理深度：
+                    </span>
+                    {activeModelMeta.supportedEffortLevels.map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className={`c-chip ${effort === lvl ? "active" : ""}`}
+                        style={{
+                          height: 24,
+                          padding: "0 8px",
+                          fontSize: 11,
+                          background: effort === lvl ? "#efefef" : "transparent",
+                          borderColor: effort === lvl ? "var(--ink)" : undefined,
+                        }}
+                        onClick={() => onEffortChange(lvl)}
+                      >
+                        {EFFORT_LABELS[lvl]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+              <div style={{ fontSize: 11, color: "var(--ink-3)" }}>
+                协议：<span className="mono">{selectedVendorObj?.protocol}</span> · 可自定义新模型 ID、兼容网关或填入临时密钥（仅内存不落盘）：
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
                 <input
                   className="input mono"
-                  placeholder={`模型 (默认 ${selectedVendorObj?.defaultModel ?? ""})`}
+                  placeholder={`模型 ID (默认 ${selectedVendorObj?.defaultModel ?? ""})`}
                   value={modelOverride}
                   onChange={(e) => onModelOverrideChange(e.target.value)}
                 />
                 <input
                   className="input mono"
-                  placeholder={`Base URL (默认官方网关)`}
+                  placeholder="Base URL (默认官方网关)"
                   value={baseUrlOverride}
                   onChange={(e) => onBaseUrlOverrideChange(e.target.value)}
                 />
@@ -262,6 +472,7 @@ export function ComposerDock({
                 <button
                   type="button"
                   className="plan-btn plan-btn-primary"
+                  style={{ whiteSpace: "nowrap", flexShrink: 0 }}
                   onClick={() => setOpenPopover(null)}
                 >
                   确定
@@ -274,7 +485,7 @@ export function ComposerDock({
 
       {/* Popover: Frozen MCP Tool Contract */}
       {openPopover === "mcp" && (
-        <div className="popover-card" style={{ width: 360 }}>
+        <div className={popoverCls} style={{ width: 360 }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
             每 Run 冻结 MCP 工具合同 (tools_allow)
           </div>
@@ -302,19 +513,58 @@ export function ComposerDock({
 
       {/* Main Rounded Input Card */}
       <div className="input-card">
-        <div className="composer-context-bar">
-          <button
-            type="button"
-            className="project-pill"
-            onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
-            title={projectPath}
-          >
-            <FolderOpen size={13} />
-            <span className="mono">{shortProject}</span>
-          </button>
-          <span style={{ fontSize: 11.5, color: "var(--ink-4)" }}>
-            点击可切换工程或粘贴本地 .eprj3 路径
-          </span>
+        <div className="composer-context-bar" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <button
+              type="button"
+              className="project-pill"
+              onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
+              title={projectPath}
+            >
+              <FolderOpen size={13} />
+              <span className="mono">{shortProject}</span>
+            </button>
+            <span style={{ fontSize: 11.5, color: "var(--ink-4)" }}>
+              点击切换本地 .eprj3
+            </span>
+          </div>
+
+          {onAttachLiveEda && (
+            <button
+              type="button"
+              className="project-pill"
+              style={{
+                background: liveEdaStatus?.preferredUserSessionId ? "#ecfdf5" : "#f5f5f5",
+                borderColor: liveEdaStatus?.preferredUserSessionId ? "#a7f3d0" : "var(--border)",
+                color: liveEdaStatus?.preferredUserSessionId ? "#065f46" : "var(--ink-3)",
+              }}
+              disabled={attachingLiveEda || disabled || !liveEdaStatus?.preferredUserSessionId}
+              onClick={onAttachLiveEda}
+              title={
+                liveWindowTitle
+                  ? `直连读取当前打开的嘉立创EDA专业版窗口：${liveWindowTitle}`
+                  : "未检测到运行中的嘉立创EDA专业版窗口"
+              }
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: liveEdaStatus?.preferredUserSessionId ? "#10b981" : "#a1a1aa",
+                  display: "inline-block",
+                }}
+              />
+              <Link2 size={12} />
+              <span>
+                {attachingLiveEda
+                  ? "正在直连读取..."
+                  : liveWindowTitle
+                    ? `直连当前 EDA 窗口 (${liveWindowTitle.slice(0, 18)}${liveWindowTitle.length > 18 ? "…" : ""})`
+                    : "未检测到实时 EDA 窗口"}
+              </span>
+            </button>
+          )}
         </div>
 
         <textarea
@@ -324,7 +574,7 @@ export function ComposerDock({
           disabled={disabled}
           placeholder={
             placeholder ??
-            "描述你的硬件改版诉求，例如：把扩展库阻容收敛为基础库、TPS54331 缺货换国产现货并重算 3.3V 分压、测试 24V 输入门禁..."
+            "描述你的硬件改版诉求，例如：直连检查当前嘉立创窗口、把扩展库阻容收敛为基础库、TPS54331 缺货换国产现货并重算 3.3V 分压..."
           }
           onChange={(e) => onPromptChange(e.target.value)}
           onKeyDown={(e) => {

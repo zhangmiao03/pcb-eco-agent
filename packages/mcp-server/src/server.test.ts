@@ -31,13 +31,15 @@ describe("pcb-eco-agent MCP Server", () => {
     await server.close();
   });
 
-  it("registers all 6 ECO tools and the 10-vendor resource", async () => {
+  it("registers all 8 ECO & Live GUI tools and the 10-vendor resource", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "eco_apply_l1_costdown",
       "eco_derive_variants",
       "eco_diagnose_eprj3",
+      "eco_highlight_live_canvas",
+      "eco_inspect_live_eda",
       "eco_plan_and_apply_l2",
       "eco_solve_feedback_divider",
       "eco_verify_three_way",

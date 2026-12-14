@@ -1,5 +1,6 @@
 export type ViewMode = "maker" | "engineer";
 export type WorkspaceNav = "chat" | "ecosystem";
+export type ReasoningEffortLevel = "low" | "high" | "max";
 export type HarnessExecutionPolicy = "plan_approval" | "auto_execute" | "read_only";
 export type ApprovalResolutionDecision =
   | "approve_verified_artifact"
@@ -120,6 +121,29 @@ export interface L2Plan {
   fbBottomDesignator: string;
 }
 
+export interface VendorModelInfo {
+  id: string;
+  name: string;
+  ownedBy?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsVision: boolean;
+  supportedEffortLevels?: ReasoningEffortLevel[];
+  defaultEffort?: ReasoningEffortLevel;
+  badge?: string;
+  isDefault?: boolean;
+}
+
+export interface VendorModelListPayload {
+  vendor: string;
+  displayName: string;
+  protocol: string;
+  source: "live-api" | "curated-fallback";
+  models: VendorModelInfo[];
+  fetchedAt: string;
+  error?: string;
+}
+
 export interface VendorInfo {
   id: string;
   displayName: string;
@@ -128,6 +152,52 @@ export interface VendorInfo {
   envApiKey: string;
   defaultModel: string;
   apiKeyConfigured: boolean;
+  curatedModels?: VendorModelInfo[];
+}
+
+export interface LiveEdaSessionSummary {
+  sessionId: string;
+  origin: string;
+  status: string;
+  headless: boolean;
+  title: string | null;
+  path: string | null;
+}
+
+export interface LiveEdaConnectionStatus {
+  connected: boolean;
+  bridgeVersion: string | null;
+  mode?: string;
+  sessions: LiveEdaSessionSummary[];
+  preferredUserSessionId: string | null;
+  error?: string;
+}
+
+export interface VisualAuditArtifactPayload {
+  sessionId: string;
+  friendlyName: string;
+  docType: "schematic" | "pcb";
+  pageName: string;
+  dataUrl: string;
+  byteLength: number;
+  capturedAt: string;
+  visualAudit?: {
+    vendor: string;
+    modelUsed: string;
+    docType: "schematic" | "pcb";
+    pageName: string;
+    summary: string;
+    findings: string[];
+    reasoningText?: string;
+    usage?: {
+      promptTokens?: number;
+      completionTokens?: number;
+      totalTokens?: number;
+      cachedPromptTokens?: number;
+    };
+    auditedAt: string;
+  };
+  visualAuditError?: string;
 }
 
 export interface BenchmarkScorecard {
@@ -250,7 +320,7 @@ export interface HarnessArtifact {
   conversation_id: string;
   title: string;
   filename: string;
-  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report";
+  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit";
   media_type: string;
   sha256: string;
   createdAt: string;
@@ -268,6 +338,7 @@ export interface HarnessRun {
   caseHint?: string;
   vendor: string;
   modelUsed: string;
+  effort?: ReasoningEffortLevel;
   executionMode?: "llm_react_loop" | "deterministic_state_machine";
   executionPolicy: HarnessExecutionPolicy;
   usage?: {
