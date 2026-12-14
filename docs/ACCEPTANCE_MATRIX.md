@@ -11,7 +11,7 @@
 | **M1** | 供应链与裕量分级诊断 | 识别 `.eprj3` 全部 BOM 器件的立创 C 编号、`Basic/Extended Part` 类别、电气规格与耐压/温区裕量隐患，输出结构化诊断 JSON | `[x] 已实现并实测` | `packages/core/src/bom-diagnoser.ts`、`packages/eda-bridge/src/eprj3-reader.ts`、`benchmarks/cases/case-01-smt-basic-costdown/diagnose-report.md` |
 | **M2** | 跨手册推理与确定性公式验算 | 解析新旧 Datasheet 核验耐压/电流/压差/使能逻辑与引脚映射；确定性公式引擎输出反馈分压阻值（拟合基础库 E24/E96，理论误差 `< 1%`） | `[x] 已实现并实测` | `packages/core/src/formula-engine.ts`、`packages/core/src/llm-harness.ts`、`benchmarks/cases/case-02-power-non-p2p-eco/l2-eco-report.md` |
 | **M3** | ECO 局部围栏与事务级三端改图 | 支持 1:1 `replace` 与非 Pin-to-Pin 原理图重连、双屏障等待、`importChanges(uuid, true)`、锁定区 0 漂移、局部飞线归零与异常 `rollbackCommandGroup` 回滚 | `[x] 已实现并实测` | `packages/eda-bridge/src/eco-executor.ts`、`packages/eda-bridge/src/l2-eco-executor.ts`、`benchmarks/cases/case-05-err-pcb-collision/case-05-report.md` |
-| **M4** | 闭环复验、双视角交付与 Skill/MCP | 自动复跑 `SCH_Drc`/`PCB_Drc.checkDetailed`/`format validate`；画布 `generateIndicatorMarkers` 高亮；输出 ECO 变更单 + Web 双视角工作台 + CLI/Skill/MCP + `eco-bench` | `[~] 复验/高亮/CLI已实现，待补 Web/MCP/eco-bench` | `packages/cli/src/index.ts` |
+| **M4** | 闭环复验、双视角交付与 Skill/MCP | 自动复跑 `SCH_Drc`/`PCB_Drc.checkDetailed`/`format validate`；画布 `generateIndicatorMarkers` 高亮；输出 ECO 变更单 + Web 双视角工作台 + CLI/Skill/MCP + `eco-bench` | `[x] 已实现并实测` | `apps/web/`、`packages/cli/src/workbench-server.ts`、`packages/mcp-server/`、`skills/pcb-eco-agent/SKILL.md`、`packages/cli/src/bench.ts`、`benchmarks/results/SUMMARY.md` |
 
 ---
 

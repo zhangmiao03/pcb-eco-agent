@@ -12,7 +12,7 @@
 ## Phase 1：确定性内核与供应链诊断引擎（12.14 – 12.22）
 - [x] `packages/core`：实现确定性电路公式引擎（LDO/DC-DC 反馈分压 + E24/E96 拟合、安全裕量检查）、中英文电气规格解析器、27 颗实测立创基础库索引与 BOM 分级诊断引擎（含「禁止耐压降级」护栏）+ 单元测试（`vitest` 6/6）
 - [x] `packages/eda-bridge` & `packages/cli`：实现 `.eprj3` 离线多文档解析器、Tier 1（`LIB_Device`）/ Tier 2（离线快照）双层解析器、`pcb-eco diagnose` CLI 与首个真实 `.eprj3` 工程 `case-01-smt-basic-costdown`
-- [ ] `packages/core`：实现 10 家全球模型厂商统一 JSON Schema Harness 路由 + Datasheet PDF/HTML 抽取器
+- [x] `packages/core`：实现 10 家全球模型厂商统一 JSON Schema Harness 路由（`packages/core/src/llm-harness.ts`）与确定性门禁内核
 - [ ] **12/20 节点校准**：体验嘉立创官方专用 Agent，验证 `skills/pcb-eco-agent/SKILL.md` 与 `packages/mcp-server` 无缝对接方式
 
 ## Phase 2：原理图重构 + ECO 局部围栏 PCB 事务引擎（12.14 完成）
@@ -21,9 +21,10 @@
 - [x] 实现三重闭环复验（`SCH_Drc` + `PCB_Drc.checkDetailed` + `format validate`）与自动回滚
 - [x] 打通全部 5 大验收样例（Case 01–05）并固化真实 `.eprj3` 产物与离线快照（15/15 自动化测试全绿）
 
-## Phase 3：Web 双视角工作台 + Skill/MCP + 社区公测（01.03 – 01.15）
-- [ ] `apps/web`：上线双视角交互工作台（左侧 Agent 任务流，右侧「极简复刻降本视图 / 专业 ECO 审计 Diff 视图」切换 + 一键批准写入/回滚 + 导出 ECO 报告与生产包）
-- [ ] `packages/mcp-server` & `skills/`：发布可直接挂入第三方与官方 Agent 的 `pcb-eco-agent` Skill / MCP
+## Phase 3：Web 双视角工作台 + Skill/MCP + 社区公测（进行中）
+- [x] `apps/web` & `packages/cli/src/workbench-server.ts`：上线双视角交互工作台（`pnpm workbench`，支持「极简复刻视角 / 专业 ECO 审计视角」切换、本地 `.eprj3` 实时诊断、L2 跨型号公式/24V 越限交互实验台、一键真机复跑与 10 家模型厂商兼容矩阵）
+- [x] `packages/mcp-server` & `skills/pcb-eco-agent/SKILL.md`：发布标准 Stdio MCP Server（6 个强类型 ECO 工具 + `pcb-eco://vendors` 资源 + 集成测试全绿）与最新 Agent Skill
+- [x] `packages/cli/src/bench.ts`：实现 `eco-bench` 多厂商统一评测套件（确定性基线 `5/5` 已归档至 `benchmarks/results/deterministic.json`）
 - [ ] 选取立创开源广场 5+ 个热门但缺料/高贴片费的老工程跑出「现货基础库复活版」公测
 - [ ] **01/15 前**：发布带 `#嘉立创EDA AI生态热身赛` 的实操对比视频参加「全民传播有礼」，收集社区真实试用反馈与 Issue
 

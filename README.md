@@ -59,7 +59,7 @@ pcb-eco-agent/
 
 ## 四、项目当前状态（如实标注）
 
-> 当前处于 **Phase 2 完成 → Phase 3 启幕阶段（立项 5 / 5 验收案例已全部真机闭环通关）**，以下状态随每次真实 Commit 同步更新：
+> 当前处于 **Phase 3 工程交付完成 → 准备 10 家厂商满额实测 & 社区公测阶段（M1–M4 核心模块 + 5 / 5 验收案例全部实测闭环，21 / 21 自动化测试通过）**，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
 - [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测
@@ -69,7 +69,10 @@ pcb-eco-agent/
 - [x] **Case 03（正常）真机验收通过**：`pcb-eco derive` 从同一母版（13 颗器件）自动派生「国产现货降本版（换 `SY8113BADC`、`92.3%` 基础库、飞线 0）」与「宽温/耐压加固版（自动拒降级 `+85℃` 芯片、升级 5 颗欠耐压/扩展件为 25V/50V 基础库、`92.3%` 基础库）」，双变体三端 `13/13/13` 100% 一致、锁定区 `0 mil` 漂移、`format validate` 0 错误
 - [x] **Case 04（异常）真机验收通过**：24V 工况尝试替换 18V 耐压 `SY8113BADC` 时门禁前拦截，源 `.eprj3` SHA-256 100% 零改动
 - [x] **Case 05（异常）真机验收通过**：模拟锁定器件进入 `U1` 封装禁区（`36.1 mil < 140 mil`）后自动触发 `rollbackCommandGroup` 回滚并输出坐标级改板建议，源工程零改动
-- [ ] 构建 Web 双视角工作台、MCP Server 与 `eco-bench` 10 家全球模型厂商实测矩阵（Phase 3–4）
+- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 6 个强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
+- [x] **Web 双视角工作台**：`apps/web` + `pnpm workbench` 一键启动本地工作台（`http://127.0.0.1:3180`），提供「极简复刻视角 / 专业 ECO 审计视角」切换、本地 `.eprj3` 实时诊断、L2 跨型号 12V/24V/+125℃ 交互式门禁验算台与 10 家模型厂商矩阵
+- [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 实测归档至 `benchmarks/results/SUMMARY.md`
+- [ ] 使用各厂商真实 API Key 跑满全球 10 家模型厂商同版本实测记录 + 开源广场真实老工程公测 + 录屏演示视频（Phase 4）
 
 ### 快速体验（当前已可运行命令）
 
@@ -85,6 +88,13 @@ pnpm pcb-eco derive --project benchmarks/cases/case-03-multi-variant-derive/proj
 # 4) Case 04 异常：24V 耐压越限零改动拦截 & Case 05 异常：PCB 空间干涉自动回滚
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --override-vin 24
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --simulate-collision
+# 5) 一键启动 Web 双视角工作台（极简复刻视角 + 专业 ECO 审计视角）
+pnpm workbench   # 浏览器访问 http://127.0.0.1:3180
+# 6) 启动标准 Stdio MCP Server（供 Claude Code / Antigravity / 嘉立创官方 Agent 集成）
+pnpm mcp
+# 7) 运行 eco-bench 多厂商同版本基准评测（确定性基线或指定全球 10 家模型厂商）
+pnpm bench --vendor deterministic
+pnpm bench --vendor all
 ```
 
 完整验收标准与实时进度请查看 [docs/ACCEPTANCE_MATRIX.md](./docs/ACCEPTANCE_MATRIX.md)。

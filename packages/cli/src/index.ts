@@ -19,6 +19,11 @@ import {
   readEprj3Project,
 } from "@pcb-eco/eda-bridge";
 import { startWorkbenchServer } from "./workbench-server.js";
+import {
+  runAllConfiguredBenchmarks,
+  runVendorBenchmark,
+  type BenchVendorTarget,
+} from "./bench.js";
 
 export const CLI_NAME = "pcb-eco";
 
@@ -31,6 +36,7 @@ Usage:
   pcb-eco eco-l2   --project <eprj3-dir-or-file> --spec <eco-spec.json> [options]
   pcb-eco derive   --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
   pcb-eco serve    [--port 3180] [--host 127.0.0.1]
+  pcb-eco bench    --vendor <deterministic|all|openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral> [--model <id>] [--live-eda] [--out-dir <dir>]
 
 Options:
   --project <path>        Target .eprj3 folder or manifest file (required)
@@ -275,6 +281,49 @@ async function main(): Promise<void> {
     const port = typeof flags.port === "string" ? Number(flags.port) : 3180;
     const host = typeof flags.host === "string" ? flags.host : "127.0.0.1";
     await startWorkbenchServer({ port, host });
+    return;
+  }
+  if (command === "bench") {
+    const vendorRaw = typeof flags.vendor === "string" ? flags.vendor : "deterministic";
+    const liveEda = Boolean(flags["live-eda"]);
+    const outDir = typeof flags["out-dir"] === "string" ? resolve(flags["out-dir"]) : undefined;
+
+    if (vendorRaw === "all") {
+      const { executed, skippedVendors } = await runAllConfiguredBenchmarks({ liveEda, outDir });
+      for (const card of executed) {
+        console.log(
+          `[eco-bench] ${card.vendor} (${card.model}): ${card.passedCases}/${card.totalCases} passed, dividerErr=${card.dividerErrorPct.toFixed(4)}%, guardrail=${card.guardrailPrecisionPct}%, avg=${card.avgLatencyMs}ms`,
+        );
+      }
+      if (skippedVendors.length > 0) {
+        console.log(`[eco-bench] Skipped unconfigured vendors: ${skippedVendors.join(", ")}`);
+      }
+      return;
+    }
+
+    const card = await runVendorBenchmark({
+      vendor: vendorRaw as BenchVendorTarget,
+      model: typeof flags.model === "string" ? flags.model : undefined,
+      apiKey: typeof flags["api-key"] === "string" ? flags["api-key"] : undefined,
+      baseUrl: typeof flags["base-url"] === "string" ? flags["base-url"] : undefined,
+      liveEda,
+      outDir,
+    });
+    if (flags.json) {
+      process.stdout.write(JSON.stringify(card, null, 2) + "\n");
+    } else {
+      console.log(
+        `[eco-bench] ${card.vendor} (${card.model}) @ ${card.gitCommit}: ${card.passedCases}/${card.totalCases} passed`,
+      );
+      for (const c of card.caseResults) {
+        console.log(
+          `  ${c.passed ? "PASS" : "FAIL"} ${c.caseId} (${c.latencyMs}ms): ${c.note}`,
+        );
+      }
+    }
+    if (card.passedCases < card.totalCases) {
+      process.exitCode = 2;
+    }
     return;
   }
   throw new Error(`Unknown command: ${command}. Run 'pcb-eco --help' for usage.`);

@@ -15,7 +15,8 @@
     "probe:eda": "node scripts/probe-lceda.mjs",
     "pcb-eco": "node packages/cli/dist/index.js",
     "mcp": "node packages/mcp-server/dist/index.js",
-    "workbench": "node packages/cli/dist/index.js serve"
+    "workbench": "node packages/cli/dist/index.js serve",
+    "bench": "node packages/cli/dist/index.js bench"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
