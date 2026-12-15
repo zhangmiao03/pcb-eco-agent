@@ -201,11 +201,17 @@ body,
   gap: 3px;
 }
 
+.task-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
 .task-row {
   width: 100%;
   border: 0;
   border-radius: 9px;
-  padding: 9px 10px;
+  padding: 9px 26px 9px 10px;
   background: transparent;
   text-align: left;
   font: inherit;
@@ -216,13 +222,54 @@ body,
   color: var(--ink-2);
 }
 
-.task-row:hover {
+.task-row-wrap:hover .task-row {
   background: #f0f0f0;
 }
 
 .task-row.active {
   background: #eaeaea;
   color: var(--ink-1);
+}
+
+.task-del-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  display: none;
+  place-items: center;
+  cursor: pointer;
+}
+
+.task-row-wrap:hover .task-del-btn {
+  display: grid;
+}
+
+.task-del-btn:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--ink-1);
+}
+
+.task-cleanup-btn {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+
+.task-cleanup-btn:hover {
+  color: var(--ink-1);
+  border-color: #c4c4c4;
 }
 
 .status-dot {

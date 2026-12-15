@@ -7,3 +7,5 @@ export * from "./multi-variant-executor.js";
 export * from "./live-gui-bridge.js";
 export * from "./manufacture-exporter.js";
 export * from "./universal-l2-resolver.js";
+export * from "./live-catalog-search.js";
+export * from "./dfm-bridge.js";

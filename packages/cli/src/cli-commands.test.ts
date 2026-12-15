@@ -49,4 +49,40 @@ describe("pcb-eco CLI open-skill commands", () => {
     expect(parsed.threeWay.pcbCount).toBe(22);
     expect(parsed.threeWay.bomCount).toBe(22);
   });
+
+  it("audits PCB DFM rules via `dfm --json` and searches Basic Parts via `search --json`", async () => {
+    let dfmOut = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      dfmOut += String(chunk);
+      return true;
+    });
+    const showcaseDir = join(REPO_ROOT, "benchmarks/real-world-showcase/industrial-24v-iot-hub/project");
+    await runCli(["dfm", "--project", showcaseDir, "--json"]);
+    const dfmJson = JSON.parse(dfmOut) as { manufacturable: boolean; summary: { copperLayerCount: number } };
+    expect(dfmJson.manufacturable).toBe(true);
+    expect(dfmJson.summary.copperLayerCount).toBe(2);
+
+    let searchOut = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      searchOut += String(chunk);
+      return true;
+    });
+    await runCli(["search", "--query", "10k 0805", "--basic", "--json"]);
+    const searchJson = JSON.parse(searchOut) as { items: Array<{ lcscId: string }> };
+    expect(searchJson.items[0]?.lcscId).toBe("C17414");
+
+    let topoOut = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      topoOut += String(chunk);
+      return true;
+    });
+    await runCli(["topology", "--project", showcaseDir, "--json"]);
+    const topoJson = JSON.parse(topoOut) as { matches: Array<{ designator: string; pluginId: string }> };
+    expect(topoJson.matches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ designator: "U1", pluginId: "buck-regulator" }),
+        expect.objectContaining({ designator: "U2", pluginId: "ldo-regulator" }),
+      ]),
+    );
+  });
 });

@@ -11,6 +11,9 @@ console.log(`   mkdir -p ~/.agents/skills && ln -sfn "${SKILL_DIR}" ~/.agents/sk
 console.log("2) Key CLI commands for external Agents controlling JLCEDA Pro:");
 console.log(`   node "${CLI_ENTRY}" live --inspect --json`);
 console.log(`   node "${CLI_ENTRY}" diagnose --live --target smt-costdown`);
+console.log(`   node "${CLI_ENTRY}" dfm --project <eprj3-dir> --json`);
+console.log(`   node "${CLI_ENTRY}" search --query "10k 0805" --basic --json`);
+console.log(`   node "${CLI_ENTRY}" topology --project <eprj3-dir> --json`);
 console.log(`   node "${CLI_ENTRY}" verify --live --json`);
 console.log(`   node "${CLI_ENTRY}" divider --vout 3.3 --vref 0.6 --json`);
 console.log(`   node "${CLI_ENTRY}" eco-l2 --live --candidate C509397 --dry-run`);

@@ -445,7 +445,7 @@ export async function startWorkbenchServer(options: {
     if (method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+        "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, x-api-key",
         ...EMBED_SECURITY_HEADERS,
       });
@@ -618,6 +618,26 @@ export async function startWorkbenchServer(options: {
           return;
         }
         sendJson(res, 200, detail);
+        return;
+      }
+
+      if (method === "DELETE" && convDetailMatch) {
+        const removed = harness.deleteConversation(decodeURIComponent(convDetailMatch[1]));
+        if (!removed) {
+          sendJson(res, 404, { error: "Conversation not found" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, conversations: harness.listConversations() });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/conversations/cleanup") {
+        const result = harness.cleanupEmptyLiveConversations();
+        sendJson(res, 200, {
+          ok: true,
+          ...result,
+          conversations: harness.listConversations(),
+        });
         return;
       }
 

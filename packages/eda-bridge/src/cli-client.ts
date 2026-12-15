@@ -45,10 +45,35 @@ export function detectLcedaExecutable(explicitPath?: string): string {
 }
 
 export class LcedaCliClient {
+  private static readonly sharedLocks = new Map<string, Promise<unknown>>();
   readonly executable: string;
 
   constructor(executable?: string) {
     this.executable = detectLcedaExecutable(executable);
+  }
+
+  /**
+   * Serialize concurrent CLI calls targeting the same JLCEDA session key
+   * across all LcedaCliClient instances in this process.
+   */
+  withSessionLock<T>(sessionKey: string, fn: () => Promise<T>): Promise<T> {
+    const mapKey = `${this.executable}::${sessionKey}`;
+    const prev = LcedaCliClient.sharedLocks.get(mapKey) ?? Promise.resolve();
+    const next = prev.then(
+      () => fn(),
+      () => fn(),
+    );
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    LcedaCliClient.sharedLocks.set(mapKey, tail);
+    tail.finally(() => {
+      if (LcedaCliClient.sharedLocks.get(mapKey) === tail) {
+        LcedaCliClient.sharedLocks.delete(mapKey);
+      }
+    });
+    return next;
   }
 
   async runJson<T = unknown>(args: string[], timeoutMs = 60_000): Promise<EdaCliEnvelope<T>> {
@@ -117,7 +142,9 @@ export class LcedaCliClient {
     if (options.timeoutMs) {
       cliArgs.push("--timeout", String(options.timeoutMs));
     }
-    return this.runJson<T>(cliArgs, (options.timeoutMs ?? 60_000) + 10_000);
+    return this.withSessionLock(options.sessionId, () =>
+      this.runJson<T>(cliArgs, (options.timeoutMs ?? 60_000) + 10_000),
+    );
   }
 
   async formatValidate(filePath: string): Promise<EdaCliEnvelope<{ ok: boolean; summary?: unknown; problems?: unknown[] }>> {

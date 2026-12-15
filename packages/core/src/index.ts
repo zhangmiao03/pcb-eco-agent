@@ -10,3 +10,5 @@ export * from "./harness-guards.js";
 export * from "./agent-loop.js";
 export * from "./harness-protocol.js";
 export * from "./datasheet-extractor.js";
+export * from "./dfm-auditor.js";
+export * from "./topology-plugins.js";

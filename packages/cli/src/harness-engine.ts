@@ -10,13 +10,16 @@ import {
   diagnoseBom,
   evaluateToolPermission,
   extractRegulatorContextFromDatasheet,
+  formatDfmAuditMarkdown,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
+  formatTopologyPlanMarkdown,
   FROZEN_HARNESS_MCP_TOOLS,
   GLOBAL_MODEL_VENDORS,
   invokeVendorTurn,
   parseHardwarePromptIntent,
   planL2CrossModelEco,
+  planTopologyReplacement,
   runAgentLoop,
   runVisualHardwareAudit,
   sha256Hex,
@@ -37,15 +40,13 @@ import {
   type HarnessToolResultV1,
   type L2CrossModelInput,
   type L2VerifiedEcoPlan,
-  type ParsedHardwareIntent,
   type ReasoningEffortLevel,
   type UnifiedChatMessage,
   type UnifiedImageAttachment,
-  type UnifiedToolDefinition,
-  type UnifiedTurnUsage,
   type VisualHardwareAuditReport,
 } from "@pcb-eco/core";
 import {
+  auditProjectDfm,
   clearLiveGuiHighlights,
   computeDirectoryHashes,
   enrichBomParts,
@@ -54,6 +55,7 @@ import {
   executeMultiVariantDerive,
   exportSmtProductionPack,
   formatBeginnerOrderGuideMarkdown,
+  formatCatalogSearchMarkdown,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
   highlightLiveGuiComponents,
@@ -62,317 +64,39 @@ import {
   parseLiveEdaSessionId,
   readEprj3Project,
   resolveUniversalL2Input,
+  searchJlcCatalog,
   verifyThreeWayConsistency,
   type SmtProductionPackResult,
 } from "@pcb-eco/eda-bridge";
 import { JsonlSessionStore } from "./session-store.js";
+import { buildExecutionPlan } from "./harness/plan-builder.js";
+import { buildSmtArtifactPayload } from "./harness/smt-helper.js";
+import {
+  HARNESS_REACT_TOOL_DEFINITIONS,
+  STATIC_HARDWARE_AGENT_SYSTEM_PROMPT,
+} from "./harness/tool-definitions.js";
+import type {
+  ConversationMessageRecord,
+  ConversationRecord,
+  HarnessEngineOptions,
+  HarnessRunRecord,
+  ToolTraceRecord,
+} from "./harness/types.js";
+
+export {
+  HARNESS_REACT_TOOL_DEFINITIONS,
+  STATIC_HARDWARE_AGENT_SYSTEM_PROMPT,
+  type ConversationMessageRecord,
+  type ConversationRecord,
+  type HarnessEngineOptions,
+  type HarnessRunRecord,
+  type ToolTraceRecord,
+};
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const DEFAULT_LCEDA_BIN =
   process.env.LCEDA_PRO_BIN || "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro";
 const DEFAULT_PERSIST_PATH = join(REPO_ROOT, ".pcb-eco-data", "sessions.jsonl");
-
-/**
- * 100% STATIC system prompt (zero dynamic paths or timestamps) to maximize KV Prefix Cache
- * hit rates across DeepSeek (prompt_cache_hit_tokens), OpenAI, Anthropic, and Gemini.
- * Dynamic project/spec/policy bindings are injected via `<workspace_context>` in the user turn.
- */
-export const STATIC_HARDWARE_AGENT_SYSTEM_PROMPT = [
-  `你是「PCB ECO Agent」——面向嘉立创EDA专业版 (.eprj3) 的硬件供应链齐套、跨手册外围重算与多变体 ECO 重构工程师。`,
-  ``,
-  `工程铁律（严禁违背）：`,
-  `1. 任何 BOM 数量、立创料号、换料费、电阻分压值、电容耐压与芯片温区裕量，严禁凭记忆心算，必须调用已冻结的确定性工具获取实测结果后再回答。`,
-  `2. 涉及输出电压分压计算，必须调用 eco_solve_feedback_divider 或 eco_plan_and_apply_l2(dryRun=true) 获取理论误差 <1% 的立创基础库组合。`,
-  `3. 在 plan_approval 策略下，凡调用写操作工具（eco_apply_l1_costdown / eco_plan_and_apply_l2(dryRun=false) / eco_derive_variants），Harness 会自动拦截挂起并生成 ExecutionPlan/v1 审批卡等待用户批准。`,
-  `4. 若工具返回确定性安全门禁拦截（例如 Vin_max < 1.2 × circuitMaxVinV 或温区上限不足），必须明确解释越限依据与源工程 SHA-256 零改动，严禁继续调用写入工具。`,
-  `5. 最终回复使用清晰简洁的中文工程 Markdown，直接呈现量化结果、立创 C 编号与核对结论。`,
-].join("\n");
-
-export interface ConversationMessageRecord {
-  message_id: string;
-  conversation_id: string;
-  role: "user" | "assistant";
-  content: string;
-  createdAt: string;
-  run_id?: string;
-}
-
-export interface ToolTraceRecord {
-  tool_call_id: string;
-  tool_name: string;
-  verb_zh: string;
-  arg_summary: string;
-  args: Record<string, unknown>;
-  status: "running" | "completed" | "blocked" | "failed";
-  startedAt: number;
-  finishedAt?: number;
-  elapsedMs?: number;
-  result?: HarnessToolResultV1;
-}
-
-export interface HarnessRunRecord {
-  run_id: string;
-  conversation_id: string;
-  status: HarnessRunStatus;
-  prompt: string;
-  projectPath: string;
-  specPath?: string;
-  caseHint?: string;
-  vendor: GlobalModelVendorId | "deterministic";
-  modelUsed: string;
-  effort?: ReasoningEffortLevel;
-  executionMode: "llm_react_loop" | "deterministic_state_machine";
-  executionPolicy: HarnessExecutionPolicy;
-  parsedIntent: ParsedHardwareIntent;
-  frozenMcpTools: string[];
-  stages: Array<{
-    id: string;
-    title: string;
-    detail?: string;
-    status: "running" | "completed" | "failed";
-  }>;
-  thoughts: string[];
-  /** Ephemeral live streaming buffers updated on token deltas */
-  streamingReasoningText?: string;
-  streamingAnswerText?: string;
-  tools: ToolTraceRecord[];
-  approval?: HarnessApprovalRequestV1;
-  auditReceipt?: HardwareAuditReceiptV1;
-  artifactIds: string[];
-  finalAnswerMarkdown?: string;
-  errorText?: string;
-  usage?: UnifiedTurnUsage;
-  harnessTelemetry?: {
-    turns: number;
-    prunedToolMessages: number;
-    doomLoopInterventions: number;
-    steeringInjections: number;
-    cachedPromptTokens: number;
-  };
-  timing: HarnessRunTiming;
-  events: HarnessEventEnvelopeV1[];
-  createdAt: string;
-  updatedAt: string;
-  // Transient runtime datasheet attachment (never persisted as raw base64 to sessions.jsonl)
-  _datasheetAttachment?: {
-    image?: UnifiedImageAttachment;
-    text?: string;
-  };
-  // Transient runtime continuation context (never persisted to disk)
-  _resumeContext?: {
-    startedEpoch: number;
-    toolsElapsedMs: number;
-    sessionApiKey?: string;
-    baseUrl?: string;
-    diagReport?: BomDiagnosticReport;
-    l2Input?: L2CrossModelInput;
-    l2Locked?: string[];
-    l2Plan?: L2VerifiedEcoPlan;
-  };
-}
-
-export interface ConversationRecord {
-  conversation_id: string;
-  title: string;
-  projectPath: string;
-  specPath?: string;
-  caseHint?: string;
-  /** Pi-style session branching lineage */
-  parentConversationId?: string;
-  forkedFromTitle?: string;
-  /** OpenCode-style per-session granted write tool permissions */
-  allowedWriteTools?: string[];
-  createdAt: string;
-  updatedAt: string;
-  statusSummary: HarnessRunStatus | "idle";
-  messages: ConversationMessageRecord[];
-  runIds: string[];
-}
-
-export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
-  {
-    name: "eco_diagnose_eprj3",
-    description:
-      "Read-only BOM and supply-chain diagnostic for the active JLCEDA Pro (.eprj3) project. Returns all BOM parts, Basic vs Extended Part ratio, estimated SMT feeder fee savings, voltage/thermal derating risks, and safe L1 Basic Part replacement candidates.",
-    parameters: {
-      type: "object",
-      properties: {
-        target: {
-          type: "string",
-          description: "Optimization goal profile",
-          enum: ["smt-costdown", "domestic-stock", "wide-temp-margin"],
-        },
-        nominalRailVoltageV: {
-          type: "number",
-          description: "Nominal rail voltage in Volts for capacitor derating check (e.g. 5 or 12)",
-        },
-      },
-      required: ["target"],
-    },
-  },
-  {
-    name: "eco_solve_feedback_divider",
-    description:
-      "Deterministically compute optimal JLCPCB Basic Part R1/R2 feedback resistors for a Buck/Boost/LDO regulator (Vout = Vref * (1 + R1/R2)) with guaranteed <1.0% error. ALWAYS use this tool instead of mental math.",
-    parameters: {
-      type: "object",
-      properties: {
-        targetVoutV: { type: "number", description: "Target regulated output voltage (V)" },
-        vrefV: { type: "number", description: "Regulator feedback reference voltage Vref (V), e.g. 0.6 or 0.8" },
-        footprint: {
-          type: "string",
-          description: "Target SMD resistor package",
-          enum: ["0402", "0603"],
-        },
-      },
-      required: ["targetVoutV", "vrefV"],
-    },
-  },
-  {
-    name: "eco_plan_and_apply_l2",
-    description:
-      "Run L2 non-Pin-to-Pin cross-model Buck IC replacement safety check & pin remapping (supports zero-spec automatic discovery from SCH_Netlist using candidateLcscId, e.g. 'C509397' SCT2430STER or 'C78989' SY8113BADC). Use dryRun=true to inspect safety margins (1.2x Vin derating, temp ceiling) and divider math; use dryRun=false to request transactional .eprj3 write (which triggers ExecutionPlan/v1 approval).",
-    parameters: {
-      type: "object",
-      properties: {
-        candidateLcscId: {
-          type: "string",
-          description: "Optional candidate LCSC part number (e.g. 'C509397' or 'C78989') for zero-spec netlist discovery",
-        },
-        targetDesignator: {
-          type: "string",
-          description: "Optional target regulator designator (e.g. 'U1'); auto-detected if omitted",
-        },
-        circuitMaxVinV: { type: "number", description: "Circuit maximum input voltage Vin (V), e.g. 12 or 24" },
-        circuitTargetVoutV: { type: "number", description: "Target output voltage Vout (V), e.g. 3.3 or 5.0" },
-        requiredTempMaxC: { type: "number", description: "Required max ambient/junction temp (C), e.g. 85 or 125" },
-        simulateCollision: {
-          type: "boolean",
-          description: "Set true to test PCB courtyard collision detection and automatic rollback",
-        },
-        dryRun: {
-          type: "boolean",
-          description: "If true, runs deterministic safety check & divider math without modifying .eprj3",
-        },
-      },
-      required: ["dryRun"],
-    },
-  },
-  {
-    name: "eco_verify_three_way",
-    description:
-      "Read-only audit verifying 100% SCH = PCB = BOM designator consistency on the active .eprj3 project.",
-    parameters: {
-      type: "object",
-      properties: {},
-    },
-  },
-  {
-    name: "eco_apply_l1_costdown",
-    description:
-      "HIGH-RISK WRITE TOOL: Request transactional L1 Basic Part / Margin Upgrade mutation on the active .eprj3 project. Under plan_approval policy, the Harness intercepts this call and pauses for explicit user approval.",
-    parameters: {
-      type: "object",
-      properties: {
-        target: {
-          type: "string",
-          description: "Target profile to apply",
-          enum: ["smt-costdown", "domestic-stock", "wide-temp-margin"],
-        },
-      },
-      required: ["target"],
-    },
-  },
-  {
-    name: "eco_derive_variants",
-    description:
-      "HIGH-RISK WRITE TOOL: Derive both 'variant-domestic-stock' and 'variant-wide-temp-margin' .eprj3 variants from the active motherboard. Under plan_approval policy, the Harness pauses for user approval.",
-    parameters: {
-      type: "object",
-      properties: {},
-    },
-  },
-  {
-    name: "eco_inspect_live_eda",
-    description:
-      "Read-only Live GUI Attach tool: directly inspect the user's currently open JLCEDA Pro GUI window, reading live schematic components, PCB placements, ratlines, SCH DRC, and BOM diagnostics without modifying the open window.",
-    parameters: {
-      type: "object",
-      properties: {
-        target: {
-          type: "string",
-          description: "Optimization profile for BOM diagnosis",
-          enum: ["smt-costdown", "domestic-stock", "wide-temp-margin"],
-        },
-        capturePreview: {
-          type: "boolean",
-          description: "Set true to capture a live PNG screenshot of the open JLCEDA canvas",
-        },
-      },
-    },
-  },
-  {
-    name: "eco_highlight_live_canvas",
-    description:
-      "Draw non-destructive visual indicator markers (circles/rectangles) directly on the user's live open JLCEDA Pro schematic or PCB canvas to highlight risky or extended-part designators.",
-    parameters: {
-      type: "object",
-      properties: {
-        designators: {
-          type: "array",
-          description: "Designators to highlight on live canvas, e.g. ['C1', 'U1', 'R1']",
-          items: { type: "string" },
-        },
-        level: {
-          type: "string",
-          description: "Highlight severity level",
-          enum: ["error", "warn", "info"],
-        },
-        canvas: {
-          type: "string",
-          description: "Target canvas ('schematic' or 'pcb')",
-          enum: ["schematic", "pcb"],
-        },
-        clearOnly: {
-          type: "boolean",
-          description: "Set true to clear existing markers instead of adding new ones",
-        },
-      },
-    },
-  },
-  {
-    name: "eco_export_smt_pack",
-    description:
-      "Export JLCPCB/SMT ready manufacturing pack (UTF-16LE BOM CSV, PickAndPlace CPL CSV in mm, Gerber ZIP, beginner FR-4 ordering guide, and silent JLC order transfer URLs) from the active .eprj3 project or live EDA window without modifying source files.",
-    parameters: {
-      type: "object",
-      properties: {
-        includeOrderUrls: {
-          type: "boolean",
-          description: "Fetch silent JLCPCB PCB/SMT/LCSC order transfer URLs (default true)",
-        },
-      },
-    },
-  },
-  {
-    name: "eco_extract_datasheet_spec",
-    description:
-      "Extract structured regulator specs (Vin_min/max, Iout_max, Vref, temp ceiling, pinout geometry) from an LCSC C-ID via live LCEDA-Pro LIB_Device + LIB_Symbol and/or attached datasheet screenshot/text.",
-    parameters: {
-      type: "object",
-      properties: {
-        candidateLcscId: {
-          type: "string",
-          description: "Target LCSC part number (e.g. 'C509397' or 'C78989')",
-        },
-        datasheetText: {
-          type: "string",
-          description: "Optional datasheet excerpt text",
-        },
-      },
-    },
-  },
-];
 
 function hashDirectoryDigest(dirPath: string): string {
   if (dirPath.startsWith("live-eda://")) return "live-eda-readonly";
@@ -383,17 +107,6 @@ function hashDirectoryDigest(dirPath: string): string {
     .map(([rel, h]) => `${rel}:${h}`)
     .join("\n");
   return sha256Hex(combined);
-}
-
-export interface HarnessEngineOptions {
-  /** Path to persist sessions JSON. Pass `null` to run purely in-memory (e.g. unit tests). */
-  persistPath?: string | null;
-  /** Optional custom LLM turn invoker for deterministic testing of the ReAct tool loop. */
-  turnInvoker?: typeof invokeVendorTurn;
-  /** Optional custom live JLCEDA GUI inspector for deterministic testing of live-eda:// flows. */
-  inspectLiveGui?: typeof inspectLiveGuiSession;
-  /** Optional custom live JLCEDA GUI highlighter for unit tests. */
-  highlightLiveGui?: typeof highlightLiveGuiComponents;
 }
 
 export class PcbEcoHarnessEngine {
@@ -490,25 +203,7 @@ export class PcbEcoHarnessEngine {
   }
 
   private buildSmtArtifactPayload(pack: SmtProductionPackResult) {
-    return {
-      packId: pack.packId,
-      projectName: pack.projectName,
-      sourcePath: pack.sourcePath,
-      outputDir: pack.outputDir,
-      exportedAt: pack.exportedAt,
-      orderUrls: pack.orderUrls,
-      guide: pack.guide,
-      bomPreviewRows: pack.bomPreviewRows,
-      cplPreviewRows: pack.cplPreviewRows,
-      files: pack.files.map((f) => ({
-        filename: f.filename,
-        role: f.role,
-        byteLength: f.byteLength,
-        sha256: f.sha256,
-        mimeType: f.mimeType,
-        downloadUrl: `/api/v1/smt-packs/${encodeURIComponent(pack.packId)}/files/${encodeURIComponent(f.filename)}`,
-      })),
-    };
+    return buildSmtArtifactPayload(pack);
   }
 
   public async exportProjectSmtPack(options: {
@@ -771,6 +466,47 @@ export class PcbEcoHarnessEngine {
     this.conversations.set(forked.conversation_id, forked);
     this.sessionStore.append("conversation_upsert", forked.conversation_id, forked);
     return forked;
+  }
+
+  /**
+   * Delete a conversation and all associated runs/artifacts, recording a deletion tombstone
+   * and compacting the JSONL store.
+   */
+  public deleteConversation(conversationId: string): boolean {
+    const conv = this.conversations.get(conversationId);
+    if (!conv) return false;
+    this.conversations.delete(conversationId);
+    for (const rid of conv.runIds) {
+      const r = this.runs.get(rid);
+      if (r) {
+        for (const aid of r.artifactIds) this.artifacts.delete(aid);
+        this.runs.delete(rid);
+      }
+      this.listeners.delete(rid);
+      this.steeringQueues.delete(rid);
+    }
+    this.sessionStore.append("conversation_delete", conversationId, {
+      deletedAt: new Date().toISOString(),
+    });
+    this.sessionStore.compact(this.conversations, this.runs, this.artifacts);
+    return true;
+  }
+
+  /**
+   * Remove duplicate/empty live-eda:// conversations while retaining at most the newest live entry.
+   */
+  public cleanupEmptyLiveConversations(): { removedIds: string[]; remainingCount: number } {
+    const liveConvs = [...this.conversations.values()]
+      .filter((c) => c.projectPath.startsWith("live-eda://"))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const removedIds: string[] = [];
+    for (let i = 1; i < liveConvs.length; i++) {
+      const c = liveConvs[i];
+      if (this.deleteConversation(c.conversation_id)) {
+        removedIds.push(c.conversation_id);
+      }
+    }
+    return { removedIds, remainingCount: this.conversations.size };
   }
 
   /**
@@ -1883,6 +1619,140 @@ export class PcbEcoHarnessEngine {
           };
         }
 
+        if (tc.name === "eco_audit_dfm") {
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_audit_dfm",
+            "执行嘉立创生产前 DFM 工艺审板与加价预警",
+            run.projectPath.split("/").slice(-1)[0] ?? "PCB1",
+            { projectPath: run.projectPath },
+            async () => {
+              try {
+                const liveSid = parseLiveEdaSessionId(run.projectPath);
+                const report = await auditProjectDfm({
+                  projectPath: liveSid ? undefined : run.projectPath,
+                  liveSessionId: liveSid,
+                  useLiveEda: Boolean(liveSid),
+                });
+                this.registerArtifact(run, {
+                  title: `嘉立创 DFM 工艺审板报告 (${report.overallStatus})`,
+                  filename: "jlcpcb-dfm-audit.md",
+                  kind: "markdown_report",
+                  media_type: "text/markdown",
+                  summary: `${report.summary.copperLayerCount}L · ${report.summary.blockerCount} 阻断 · ${report.summary.costAdderCount} 加价项 (预计 ¥${report.summary.estimatedExtraFeeCny})`,
+                  payload: { markdown: formatDfmAuditMarkdown(report), report },
+                });
+                return {
+                  ok: true,
+                  status: "success",
+                  data: report,
+                  message: `DFM ${report.overallStatus}：${report.summary.blockerCount} 项阻断，${report.summary.costAdderCount} 项加价（预计 ¥${report.summary.estimatedExtraFeeCny}）`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return { ok: Boolean(trace.result?.ok), content: JSON.stringify(trace.result?.data) };
+        }
+
+        if (tc.name === "eco_search_catalog") {
+          const query = String(tc.arguments.query ?? "").trim();
+          const footprint = typeof tc.arguments.footprint === "string" ? tc.arguments.footprint : undefined;
+          const preferBasic = tc.arguments.preferBasic !== false;
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_search_catalog",
+            "动态检索立创商城基础库与在线器件",
+            query || "LCSC",
+            { query, footprint, preferBasic },
+            async () => {
+              try {
+                const res = await searchJlcCatalog({ query, footprint, preferBasic, live: true });
+                return {
+                  ok: true,
+                  status: "success",
+                  data: { ...res, markdown: formatCatalogSearchMarkdown(res) },
+                  message: `命中 ${res.items.length} 条立创正规物料（基础库优先${res.liveQueried ? "，含在线库" : ""}）`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return { ok: Boolean(trace.result?.ok), content: JSON.stringify(trace.result?.data) };
+        }
+
+        if (tc.name === "eco_plan_topology_replace") {
+          const designator = String(tc.arguments.designator ?? "U1").trim();
+          const candidateLcscId = String(tc.arguments.candidateLcscId ?? "").trim().toUpperCase();
+          const maxVinV = Number(tc.arguments.circuitMaxVinV ?? 12);
+          const targetVoutV =
+            tc.arguments.circuitTargetVoutV !== undefined ? Number(tc.arguments.circuitTargetVoutV) : undefined;
+          const maxIoutA = Number(tc.arguments.circuitMaxIoutA ?? 1);
+          const reqTempC =
+            tc.arguments.requiredTempMaxC !== undefined ? Number(tc.arguments.requiredTempMaxC) : undefined;
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_plan_topology_replace",
+            "运行多品类替料拓扑门禁与引脚映射",
+            `${designator} -> ${candidateLcscId}`,
+            { designator, candidateLcscId, maxVinV, targetVoutV, maxIoutA },
+            async () => {
+              try {
+                const cand = await extractRegulatorContextFromDatasheet({
+                  baseContext: buildRegulatorContextFromJlcDevice({
+                    lcscId: candidateLcscId,
+                    name: candidateLcscId,
+                    symbolPins: [],
+                  }),
+                  datasheetText: run._datasheetAttachment?.text,
+                  datasheetImage: run._datasheetAttachment?.image,
+                });
+                const plan = planTopologyReplacement({
+                  sourceComponent: {
+                    designator,
+                    partName: designator,
+                    pins: cand.context.pins.map((p) => ({ ...p, net: "" })),
+                  },
+                  candidate: {
+                    lcscId: candidateLcscId,
+                    partName: cand.context.partName,
+                    footprint: cand.context.footprint,
+                    vinMaxV: cand.context.vinMaxV,
+                    ioutMaxA: cand.context.ioutMaxA,
+                    vrefV: cand.context.vrefV,
+                    tempMinC: cand.context.tempMinC,
+                    tempMaxC: cand.context.tempMaxC,
+                    pins: cand.context.pins,
+                  },
+                  circuitMaxVinV: maxVinV,
+                  circuitTargetVoutV: targetVoutV,
+                  circuitMaxIoutA: maxIoutA,
+                  requiredTempMaxC: reqTempC,
+                });
+                return {
+                  ok: plan.approved,
+                  status: plan.approved ? "success" : "blocked",
+                  data: { ...plan, markdown: formatTopologyPlanMarkdown(plan) },
+                  message: plan.approved
+                    ? `${plan.topologyLabel} ${designator} 替换方案通过门禁`
+                    : `安全门禁阻断：${plan.safetyViolations.join("；")}`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return { ok: Boolean(trace.result?.ok), content: JSON.stringify(trace.result?.data) };
+        }
+
         return { ok: false, content: JSON.stringify({ error: `Unsupported tool: ${tc.name}` }) };
       },
       onEvent: (ev) => {
@@ -2645,132 +2515,7 @@ export class PcbEcoHarnessEngine {
     lockedDesignators: string[] = [],
     l2Plan?: L2VerifiedEcoPlan,
   ): HarnessExecutionPlanV1 {
-    if (run.parsedIntent.intent === "l2_cross_model_buck" && l2Input && l2Plan) {
-      return {
-        contract: "ExecutionPlan/v1",
-        plan_id: `plan_${randomUUID().slice(0, 8)}`,
-        title: `L2 跨型号改图计划：${l2Input.designator} (${l2Input.oldChip.partName} → ${l2Input.candidateChip.partName})`,
-        intent: "l2_cross_model_buck",
-        targetProfile: run.parsedIntent.targetProfile,
-        projectPath: run.projectPath,
-        frozenMcpTools: run.frozenMcpTools,
-        steps: [
-          {
-            id: "s1",
-            title: `替换 ${l2Input.designator} 为 ${l2Input.candidateChip.partName} (${l2Input.candidateChip.lcscId}) 并重连 6 路非 P2P 引脚`,
-            toolName: "eco_plan_and_apply_l2",
-            risk: "write_eda",
-          },
-          {
-            id: "s2",
-            title: `同步更新基础库分压电阻 ${l2Plan.fbTopDesignator}=${l2Plan.dividerSolution?.rTopLcscId} / ${l2Plan.fbBottomDesignator}=${l2Plan.dividerSolution?.rBottomLcscId}`,
-            toolName: "eco_plan_and_apply_l2",
-            risk: "write_eda",
-          },
-          {
-            id: "s3",
-            title: run.parsedIntent.simulateCollision
-              ? "执行 PCB 局部围栏导入与空间干涉碰撞回滚测试 (Case 05)"
-              : "执行 PCB 局部围栏同步、Top 层局部走线飞线清零与锁定区 0 漂移复验",
-            toolName: "eco_verify_three_way",
-            risk: "verify",
-          },
-        ],
-        diffPreview: {
-          removed: [
-            `${l2Input.designator}: ${l2Input.oldChip.partName} (${l2Input.oldChip.lcscId}, ${l2Input.oldChip.footprint})`,
-          ],
-          added: [
-            `${l2Input.designator}: ${l2Input.candidateChip.partName} (${l2Input.candidateChip.lcscId}, ${l2Input.candidateChip.footprint})`,
-            `${l2Plan.fbTopDesignator}: ${(l2Plan.dividerSolution!.rTopOhm / 1000).toFixed(1)}kΩ (${l2Plan.dividerSolution!.rTopLcscId}, Basic)`,
-            `${l2Plan.fbBottomDesignator}: ${(l2Plan.dividerSolution!.rBottomOhm / 1000).toFixed(1)}kΩ (${l2Plan.dividerSolution!.rBottomLcscId}, Basic)`,
-          ],
-          lockedSummary: `锁定保护 ${lockedDesignators.length} 颗核心器件 (${lockedDesignators.join(", ")}) 坐标容差 ≤ 1e-6 mil`,
-        },
-      };
-    }
-
-    if (run.parsedIntent.intent === "derive_multi_variant") {
-      return {
-        contract: "ExecutionPlan/v1",
-        plan_id: `plan_${randomUUID().slice(0, 8)}`,
-        title: "同源母版双变体自动派生计划（国产现货降本版 + 工业宽温耐压加固版）",
-        intent: "derive_multi_variant",
-        targetProfile: "wide-temp-margin",
-        projectPath: run.projectPath,
-        frozenMcpTools: run.frozenMcpTools,
-        steps: [
-          {
-            id: "s1",
-            title: "派生变体 A（variant-domestic-stock）：L1 基础库收敛 + U1 替换国产 SY8113BADC 与局部布线",
-            toolName: "eco_derive_variants",
-            risk: "write_eda",
-          },
-          {
-            id: "s2",
-            title: "派生变体 B（variant-wide-temp-margin）：拦截 +85℃ 降级保留 +125℃ 主控，升级 5 颗 25V/50V 基础库电容",
-            toolName: "eco_derive_variants",
-            risk: "write_eda",
-          },
-          {
-            id: "s3",
-            title: "独立核对两套变体 SCH=PCB=BOM 三端一致性与母版锁定区 0 mil 漂移",
-            toolName: "eco_verify_three_way",
-            risk: "verify",
-          },
-        ],
-        diffPreview: {
-          removed: ["母版：基础库 9/13 (69.2%)，含 10V/16V 欠耐压电容隐患"],
-          added: [
-            "变体 A (国产现货版)：SY8113BADC + 基础库 12/13 (92.3%) + 0 飞线",
-            "变体 B (宽温加固版)：保留 +125℃ TPS54331DR + 5 颗高耐压基础库升级 (92.3%)",
-          ],
-          lockedSummary: `母版锁定器件 (${lockedDesignators.join(", ")}) 保持 0 mil 坐标漂移`,
-        },
-      };
-    }
-
-    const items = diagReport?.items ?? [];
-    return {
-      contract: "ExecutionPlan/v1",
-      plan_id: `plan_${randomUUID().slice(0, 8)}`,
-      title: `L1 事务级基础库批量收敛计划（预计省 ¥${diagReport?.summary.estimatedFeederFeeSavedCny ?? 260}）`,
-      intent: "apply_l1_costdown",
-      targetProfile: run.parsedIntent.targetProfile,
-      projectPath: run.projectPath,
-      frozenMcpTools: run.frozenMcpTools,
-      steps: [
-        {
-          id: "s1",
-          title: `原位替换 ${diagReport?.summary.l1ConvergeableParts ?? 16} 颗扩展库器件为已核验立创基础库 (Basic Part)`,
-          toolName: "eco_apply_l1_costdown",
-          risk: "write_eda",
-        },
-        {
-          id: "s2",
-          title: "执行 waitForPersistReady 双屏障、PCB importChanges 与锁定区坐标恢复",
-          toolName: "eco_apply_l1_costdown",
-          risk: "write_eda",
-        },
-        {
-          id: "s3",
-          title: "独立运行 HardwareAudit/v1（三端一致、0 mil 漂移、DRC 与 format validate）",
-          toolName: "eco_verify_three_way",
-          risk: "verify",
-        },
-      ],
-      diffPreview: {
-        removed: items
-          .filter((i) => i.recommendedLcscId)
-          .slice(0, 5)
-          .map((i) => `${i.designator}: ${i.name} (${i.lcscId ?? "Ext"})`),
-        added: items
-          .filter((i) => i.recommendedLcscId)
-          .slice(0, 5)
-          .map((i) => `${i.designator}: ${i.recommendedName} (${i.recommendedLcscId} Basic)`),
-        lockedSummary: `主动保护 ${items.filter((i) => i.action === "MANUAL_REVIEW").length} 颗高耐压件不降级，锁定核心器件 0 漂移`,
-      },
-    };
+    return buildExecutionPlan(run, diagReport, l2Input, lockedDesignators, l2Plan);
   }
 
   private pauseForApproval(

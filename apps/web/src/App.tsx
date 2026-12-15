@@ -12,6 +12,7 @@ import {
   PanelRightOpen,
   Plus,
   RefreshCw,
+  X,
 } from "lucide-react";
 import { apiUrl, getApiBase, getInitialEmbedQuery } from "./apiBase";
 import { ArtifactDocPanel } from "./components/ArtifactDocPanel";
@@ -496,6 +497,32 @@ export function App() {
     await fetchConversationDetail(data.conversation.conversation_id, true);
   }
 
+  async function handleDeleteConversation(conversationId: string) {
+    const resp = await fetch(
+      apiUrl(`/api/v1/conversations/${encodeURIComponent(conversationId)}`),
+      { method: "DELETE" },
+    );
+    if (!resp.ok) return;
+    if (activeConvId === conversationId) {
+      handleNewTask();
+    }
+    await fetchBootstrap();
+  }
+
+  async function handleCleanupConversations() {
+    const resp = await fetch(apiUrl("/api/v1/conversations/cleanup"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!resp.ok) return;
+    const data = (await resp.json()) as { removedIds?: string[] };
+    if (activeConvId && data.removedIds?.includes(activeConvId)) {
+      handleNewTask();
+    }
+    await fetchBootstrap();
+  }
+
   const handleAttachLiveEda = useCallback(async () => {
     setAttachingLiveEda(true);
     setHighlightMessage(null);
@@ -801,26 +828,48 @@ export function App() {
               新建 ECO 任务
             </button>
 
-            <div className="task-section-label">任务会话 ({boot?.conversations.length ?? 0})</div>
+            <div className="task-section-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 10 }}>
+              <span>任务会话 ({boot?.conversations.length ?? 0})</span>
+              {(boot?.conversations.filter((c) => c.projectPath.startsWith("live-eda://")).length ?? 0) > 1 && (
+                <button
+                  type="button"
+                  className="task-cleanup-btn"
+                  onClick={() => void handleCleanupConversations()}
+                  title="合并去重多余的实时窗口会话，仅保留最新一条"
+                >
+                  清理重复
+                </button>
+              )}
+            </div>
             <div className="task-list">
               {(boot?.conversations ?? []).map((c) => (
-                <button
-                  key={c.conversation_id}
-                  type="button"
-                  className={`task-row ${activeConvId === c.conversation_id ? "active" : ""}`}
-                  onClick={() => {
-                    setActiveConvId(c.conversation_id);
-                    void fetchConversationDetail(c.conversation_id, true);
-                  }}
-                >
-                  <span className={`status-dot ${c.statusSummary}`} />
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="task-row-title">{c.title}</div>
-                    <div className="task-row-sub mono">
-                      {c.projectPath.split("/").slice(-2, -1)[0] ?? "eprj3"}
+                <div key={c.conversation_id} className="task-row-wrap">
+                  <button
+                    type="button"
+                    className={`task-row ${activeConvId === c.conversation_id ? "active" : ""}`}
+                    onClick={() => {
+                      setActiveConvId(c.conversation_id);
+                      void fetchConversationDetail(c.conversation_id, true);
+                    }}
+                  >
+                    <span className={`status-dot ${c.statusSummary}`} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="task-row-title">{c.title}</div>
+                      <div className="task-row-sub mono">
+                        {c.projectPath.split("/").slice(-2, -1)[0] ?? "eprj3"}
+                      </div>
                     </div>
-                  </div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    className="task-del-btn"
+                    aria-label={`删除会话 ${c.title}`}
+                    title="删除会话"
+                    onClick={() => void handleDeleteConversation(c.conversation_id)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
               ))}
             </div>
 

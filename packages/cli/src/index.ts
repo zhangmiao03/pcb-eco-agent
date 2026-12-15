@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import {
   auditLockedZoneDrift,
   DEFAULT_DRIFT_TOLERANCE_MIL,
+  detectCircuitTopologies,
   diagnoseBom,
+  formatDfmAuditMarkdown,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
   planL2CrossModelEco,
@@ -13,8 +15,10 @@ import {
   type EcoVariantTarget,
   type GlobalModelVendorId,
   type L2CrossModelInput,
+  type TopologyComponentSummary,
 } from "@pcb-eco/core";
 import {
+  auditProjectDfm,
   clearLiveGuiHighlights,
   enrichBomParts,
   executeL1EcoApply,
@@ -22,13 +26,16 @@ import {
   executeMultiVariantDerive,
   exportSmtProductionPack,
   formatBeginnerOrderGuideMarkdown,
+  formatCatalogSearchMarkdown,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
+  parseEdaDocStream,
   parseLiveEdaSessionId,
   readEprj3Project,
   resolveUniversalL2Input,
+  searchJlcCatalog,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 import { startWorkbenchServer } from "./workbench-server.js";
@@ -45,6 +52,9 @@ function printHelp(): void {
 
 Usage:
   pcb-eco diagnose   (--project <eprj3-dir-or-file> | --live | --live-session <id>) [options]
+  pcb-eco dfm        (--project <eprj3-dir-or-file> | --live | --live-session <id>) [--json]
+  pcb-eco search     --query <keywords> [--footprint <pkg>] [--basic] [--live] [--json]
+  pcb-eco topology   --project <eprj3-dir-or-file> [--designator <refdes>] [--json]
   pcb-eco verify     (--project <eprj3-dir-or-file> | --live | --live-session <id>) [--base <dir>] [--locked U1,U2] [--json]
   pcb-eco divider    --vout <volts> --vref <volts> [--footprint 0603] [--max-error 1] [--json]
   pcb-eco live       [--inspect | --highlight <U1,C2> [--canvas schematic|pcb] [--level warn|error] | --clear] [--session <id>] [--json]
@@ -588,6 +598,117 @@ async function runExportSmt(flags: Record<string, string | boolean>): Promise<vo
   }
 }
 
+async function runDfm(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  const liveSessionArg = typeof flags["live-session"] === "string" ? flags["live-session"].trim() : undefined;
+  const uriSessionId = parseLiveEdaSessionId(projectArg);
+  const useLiveEda = Boolean(liveSessionArg || uriSessionId || (flags.live && !projectArg));
+  if (!useLiveEda && !projectArg) {
+    throw new Error("dfm requires --project <eprj3-dir> or --live / --live-session <id>");
+  }
+  const report = await auditProjectDfm({
+    projectPath: useLiveEda ? undefined : projectArg,
+    liveSessionId: liveSessionArg || uriSessionId,
+    useLiveEda,
+  });
+  const output = flags.json
+    ? JSON.stringify(report, null, 2) + "\n"
+    : formatDfmAuditMarkdown(report) + "\n";
+  if (typeof flags.out === "string") {
+    writeFileSync(resolve(flags.out), output, "utf8");
+    console.log(`DFM audit written to ${resolve(flags.out)}`);
+  } else {
+    process.stdout.write(output);
+  }
+}
+
+async function runSearch(flags: Record<string, string | boolean>): Promise<void> {
+  const query = typeof flags.query === "string" ? flags.query.trim() : "";
+  if (!query) {
+    throw new Error("search requires --query <keywords>");
+  }
+  const footprint = typeof flags.footprint === "string" ? flags.footprint : undefined;
+  const preferBasic = flags.basic !== undefined ? Boolean(flags.basic) : true;
+  const live = Boolean(flags.live);
+  const res = await searchJlcCatalog({ query, footprint, preferBasic, live });
+  const output = flags.json
+    ? JSON.stringify(res, null, 2) + "\n"
+    : formatCatalogSearchMarkdown(res) + "\n";
+  process.stdout.write(output);
+}
+
+async function runTopology(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  if (!projectArg) {
+    throw new Error("topology requires --project <eprj3-dir>");
+  }
+  const parsed = readEprj3Project(projectArg);
+  const pinsBySymbolUuid = new Map<string, Array<{ pinNumber: string; pinName: string; net: string }>>();
+
+  for (const schFile of parsed.schematicFiles) {
+    const docs = parseEdaDocStream(schFile);
+    for (const doc of docs) {
+      if (doc.docType !== "SYMBOL" || !doc.uuid) continue;
+      const attrsByPin = new Map<string, Record<string, string>>();
+      for (const r of doc.records) {
+        if (r.header.type !== "ATTR") continue;
+        const pid = typeof r.payload.parentId === "string" ? r.payload.parentId : "";
+        const k = typeof r.payload.key === "string" ? r.payload.key : "";
+        if (!pid || !k || r.payload.value == null) continue;
+        const bag = attrsByPin.get(pid) ?? {};
+        bag[k] = String(r.payload.value);
+        attrsByPin.set(pid, bag);
+      }
+      const symPins = doc.records
+        .filter((r) => r.header.type === "PIN")
+        .map((r) => {
+          const bag = attrsByPin.get(r.header.id ?? "") ?? {};
+          return {
+            pinNumber: bag["Pin Number"] ?? "",
+            pinName: bag["Pin Name"] ?? "",
+            net: "",
+          };
+        })
+        .filter((p) => p.pinNumber || p.pinName);
+      pinsBySymbolUuid.set(doc.uuid, symPins);
+    }
+  }
+
+  const comps: TopologyComponentSummary[] = parsed.bomParts
+    .filter((b) => {
+      if (typeof flags.designator === "string") {
+        return b.designator.toUpperCase() === flags.designator.trim().toUpperCase();
+      }
+      return true;
+    })
+    .map((b) => {
+      const symUuid = b.rawProperties?.["Symbol"];
+      return {
+        designator: b.designator,
+        partName: b.manufacturerPart ?? b.name,
+        lcscId: b.lcscId,
+        footprint: b.footprint,
+        pins: symUuid ? (pinsBySymbolUuid.get(symUuid) ?? []) : [],
+      };
+    });
+
+  const matches = detectCircuitTopologies(comps);
+  const output = flags.json
+    ? JSON.stringify({ projectPath: parsed.projectDir, matches }, null, 2) + "\n"
+    : matches.length === 0
+      ? "未识别到可替换的 Buck / LDO / 接口收发器 / MOSFET 拓扑器件。\n"
+      : [
+          `# 原理图可替换器件拓扑识别 (${parsed.projectDir})`,
+          ``,
+          `| 位号 | 型号 | 立创编号 | 识别拓扑 | 引脚数 |`,
+          `|---|---|---|---|---:|`,
+          ...matches.map(
+            (m) => `| ${m.designator} | ${m.partName} | ${m.lcscId ?? "—"} | ${m.topologyLabel}${m.detectedProtocol ? ` (${m.detectedProtocol})` : ""} | ${m.pinCount} |`,
+          ),
+        ].join("\n") + "\n";
+  process.stdout.write(output);
+}
+
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
   const { command, flags } = parseFlags(argv);
   if (!command || command === "-h" || command === "--help" || flags.h || flags.help) {
@@ -596,6 +717,18 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   }
   if (command === "diagnose") {
     await runDiagnose(flags);
+    return;
+  }
+  if (command === "dfm") {
+    await runDfm(flags);
+    return;
+  }
+  if (command === "search") {
+    await runSearch(flags);
+    return;
+  }
+  if (command === "topology") {
+    await runTopology(flags);
     return;
   }
   if (command === "verify") {

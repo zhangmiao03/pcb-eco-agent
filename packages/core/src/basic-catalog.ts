@@ -4,7 +4,16 @@ import type { PassiveSpec } from "./types.js";
 export interface BasicCatalogEntry {
   lcscId: string;
   name: string;
-  kind: "resistor" | "capacitor" | "led" | "ldo";
+  kind:
+    | "resistor"
+    | "capacitor"
+    | "led"
+    | "ldo"
+    | "mosfet"
+    | "diode"
+    | "transistor"
+    | "inductor"
+    | "interface";
   footprint: string;
   displayValue: string;
   valueBase?: number;
@@ -58,21 +67,39 @@ export const VERIFIED_BASIC_CATALOG: BasicCatalogEntry[] = [
   { lcscId: "C25744", name: "0402WGF1002TCE", kind: "resistor", footprint: "0402", displayValue: "10kΩ", valueBase: 10_000, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
   { lcscId: "C25794", name: "0402WGF5102TCE", kind: "resistor", footprint: "0402", displayValue: "51kΩ", valueBase: 51_000, voltageRatingV: 50, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
 
+  // 0805 Resistors (UNI-ROYAL Basic Parts harvested from LCEDA-Pro v4.1.128)
+  { lcscId: "C17415", name: "0805W8F100JT5E", kind: "resistor", footprint: "0805", displayValue: "10Ω", valueBase: 10, voltageRatingV: 150, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C17710", name: "0805W8F4700T5E", kind: "resistor", footprint: "0805", displayValue: "470Ω", valueBase: 470, voltageRatingV: 150, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C17513", name: "0805W8F1001T5E", kind: "resistor", footprint: "0805", displayValue: "1kΩ", valueBase: 1_000, voltageRatingV: 150, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C17673", name: "0805W8F4701T5E", kind: "resistor", footprint: "0805", displayValue: "4.7kΩ", valueBase: 4_700, voltageRatingV: 150, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C17414", name: "0805W8F1002T5E_C17414", kind: "resistor", footprint: "0805", displayValue: "10kΩ", valueBase: 10_000, voltageRatingV: 150, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+  { lcscId: "C17514", name: "0805W8F1004T5E", kind: "resistor", footprint: "0805", displayValue: "1MΩ", valueBase: 1_000_000, voltageRatingV: 150, tempMinC: -55, tempMaxC: 155, manufacturer: "UNI-ROYAL(厚声)" },
+
   // Capacitors (YAGEO / Samsung Basic Parts)
   { lcscId: "C1525", name: "CL05B104KO5NNNC", kind: "capacitor", footprint: "0402", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 16, tempMinC: -55, tempMaxC: 125, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C307331", name: "CL05B104KB5NNNC", kind: "capacitor", footprint: "0402", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C14663", name: "CC0603KRX7R9BB104", kind: "capacitor", footprint: "0603", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "YAGEO(国巨)" },
+  { lcscId: "C49678", name: "CC0805KRX7R9BB104", kind: "capacitor", footprint: "0805", displayValue: "100nF", valueBase: 1e-7, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "YAGEO(国巨)" },
   { lcscId: "C15849", name: "CL10A105KB8NNNC", kind: "capacitor", footprint: "0603", displayValue: "1uF", valueBase: 1e-6, voltageRatingV: 50, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C28323", name: "CL21B105KBFNNNE", kind: "capacitor", footprint: "0805", displayValue: "1uF", valueBase: 1e-6, voltageRatingV: 50, tempMinC: -55, tempMaxC: 125, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C19702", name: "CL10A106KP8NNNC", kind: "capacitor", footprint: "0603", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 10, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C96446", name: "CL10A106MA8NRNC", kind: "capacitor", footprint: "0603", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C15850", name: "CL21A106KAYNNNE_C15850", kind: "capacitor", footprint: "0805", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
   { lcscId: "C440198", name: "CL21A106KBYQNNE", kind: "capacitor", footprint: "0805", displayValue: "10uF", valueBase: 1e-5, voltageRatingV: 50, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C45783", name: "CL21A226MAQNNNE", kind: "capacitor", footprint: "0805", displayValue: "22uF", valueBase: 2.2e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
+  { lcscId: "C12891", name: "CL31A226KAHNNNE", kind: "capacitor", footprint: "1206", displayValue: "22uF", valueBase: 2.2e-5, voltageRatingV: 25, tempMinC: -55, tempMaxC: 85, manufacturer: "SAMSUNG(三星)" },
 
-  // LEDs & LDOs (Basic Parts)
+  // LEDs, LDOs & Discrete Semiconductors (Basic Parts harvested from LCEDA-Pro v4.1.128)
   { lcscId: "C2286", name: "KT-0603R", kind: "led", footprint: "0603", displayValue: "RED", manufacturer: "KENTO(肯特)" },
   { lcscId: "C2290", name: "KT-0603W", kind: "led", footprint: "0603", displayValue: "WHITE", manufacturer: "KENTO(肯特)" },
   { lcscId: "C2297", name: "KT-0805G", kind: "led", footprint: "0805", displayValue: "GREEN", manufacturer: "KENTO(肯特)" },
   { lcscId: "C6186", name: "AMS1117-3.3_C6186", kind: "ldo", footprint: "SOT-223", displayValue: "3.3V 1A", voltageRatingV: 15, tempMinC: -40, tempMaxC: 125, manufacturer: "Advanced Monolithic Systems" },
+  { lcscId: "C20917", name: "AO3400A_C20917", kind: "mosfet", footprint: "SOT-23", displayValue: "N-CH 30V 5.7A", voltageRatingV: 30, tempMinC: -55, tempMaxC: 150, manufacturer: "AOS" },
+  { lcscId: "C8545", name: "2N7002_C8545", kind: "mosfet", footprint: "SOT-23", displayValue: "N-CH 60V 115mA", voltageRatingV: 60, tempMinC: -55, tempMaxC: 150, manufacturer: "CJ(江苏长电/长晶)" },
+  { lcscId: "C22452", name: "SS54_C22452", kind: "diode", footprint: "SMA", displayValue: "40V 5A Schottky", voltageRatingV: 40, tempMinC: -55, tempMaxC: 150, manufacturer: "MDD(辰达半导体)" },
+  { lcscId: "C81598", name: "1N4148W_C81598", kind: "diode", footprint: "SOD-123", displayValue: "75V 150mA", voltageRatingV: 75, tempMinC: -55, tempMaxC: 150, manufacturer: "ST(先科)" },
+  { lcscId: "C20526", name: "MMBT3904", kind: "transistor", footprint: "SOT-23", displayValue: "NPN 40V 200mA", voltageRatingV: 40, tempMinC: -55, tempMaxC: 150, manufacturer: "CJ(江苏长电/长晶)" },
+  { lcscId: "C2146", name: "S8050", kind: "transistor", footprint: "SOT-23", displayValue: "NPN 25V 500mA", voltageRatingV: 25, tempMinC: -55, tempMaxC: 150, manufacturer: "CJ(江苏长电/长晶)" },
 ];
 
 export function findBasicPassiveMatch(
@@ -115,4 +142,44 @@ export function findBasicByValueText(
   const valueBase = kind === "resistor" ? parseResistanceOhm(valueText) : parseCapacitanceFarad(valueText);
   if (valueBase === undefined) return undefined;
   return findBasicPassiveMatch({ kind, valueBase, displayValue: valueText }, footprint);
+}
+
+/**
+ * Search the built-in verified JLCPCB Basic Part index by free-text tokens,
+ * optional footprint, and optional component kind.
+ */
+export function searchStaticBasicCatalog(options: {
+  query: string;
+  footprint?: string;
+  kind?: BasicCatalogEntry["kind"];
+  limit?: number;
+}): BasicCatalogEntry[] {
+  const tokens = options.query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const wantFp = options.footprint ? normalizeFootprintCode(options.footprint) : undefined;
+  const limit = Math.max(1, Math.min(options.limit ?? 15, 100));
+
+  const scored = VERIFIED_BASIC_CATALOG.map((entry) => {
+    if (options.kind && entry.kind !== options.kind) return null;
+    if (wantFp && entry.footprint !== wantFp) return null;
+
+    const hay = `${entry.lcscId} ${entry.name} ${entry.kind} ${entry.footprint} ${entry.displayValue} ${entry.manufacturer}`.toLowerCase();
+    let hits = 0;
+    for (const tok of tokens) {
+      if (hay.includes(tok)) hits++;
+    }
+    if (tokens.length > 0 && hits === 0) return null;
+    return { entry, hits };
+  }).filter((item): item is { entry: BasicCatalogEntry; hits: number } => item !== null);
+
+  scored.sort(
+    (a, b) =>
+      b.hits - a.hits ||
+      (b.entry.voltageRatingV ?? 0) - (a.entry.voltageRatingV ?? 0) ||
+      a.entry.lcscId.localeCompare(b.entry.lcscId),
+  );
+  return scored.slice(0, limit).map((s) => s.entry);
 }
