@@ -219,7 +219,7 @@ export function auditPcbDfm(input: PcbDfmGeometryInput): DfmAuditReport {
         affectedItems: [],
         suggestion: "将过孔内径增大至 0.30 mm / 外径 0.60 mm",
       });
-    } else if (layers <= 2 && minViaDrillMm < 0.3) {
+    } else if (layers <= 2 && minViaDrillMm < 0.295) {
       findings.push({
         ruleId: "DFM_VIA_SMALL_SURCHARGE",
         title: "小过孔 (< 0.3mm) 触发加价风险",

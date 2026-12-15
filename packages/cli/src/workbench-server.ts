@@ -7,6 +7,7 @@ import {
   CURATED_VENDOR_MODELS,
   DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
+  formatDfmAuditMarkdown,
   FROZEN_HARNESS_MCP_TOOLS,
   GLOBAL_MODEL_VENDORS,
   listVendorModels,
@@ -23,6 +24,7 @@ import {
 } from "@pcb-eco/core";
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
+  auditProjectDfm,
   captureLiveCanvasPreview,
   clearLiveGuiHighlights,
   enrichBomParts,
@@ -32,6 +34,7 @@ import {
   highlightLiveGuiComponents,
   listLiveEdaSessions,
   readEprj3Project,
+  searchJlcCatalog,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 
@@ -580,6 +583,24 @@ export async function startWorkbenchServer(options: {
               badge: "SHA-256 零损坏",
             },
             {
+              id: "real-stm32-lanqiao",
+              tag: "真实开源板 · 116件 10页",
+              title: "蓝桥杯 STM32G431 开发板 (.eprj2)：BOM 降本 + 115×90mm 超尺寸/焊环 DFM 审板",
+              prompt:
+                "帮我全面体检这块 116 颗器件的蓝桥杯 STM32G431 开发板 (.eprj2)：只读扫描 BOM 基础库占比与可降本清单，并执行嘉立创生产前 DFM 工艺审板（检查板框超 100×100mm 加价、最小线宽与过孔焊环风险）。",
+              projectPath: join(REPO_ROOT, "benchmarks/real-world-showcase/stm32g431-lanqiao-devboard/stm32g431-lanqiao.eprj2"),
+              badge: "116件 · 115×90mm",
+            },
+            {
+              id: "real-easyeda-4layer",
+              tag: "官方 4 层板 · 295件",
+              title: "嘉立创官方 4 层 LED 矩阵板 (.eprj3)：实测 4 层叠层 + 单颗底层芯片 U6 双面 SMT 加价预警",
+              prompt:
+                "帮我全面体检这块嘉立创官方 4 层 LED 矩阵板 (.eprj3)：只读核验三端一致性和 BOM 构成，并执行嘉立创生产前 DFM 工艺审板（检查 4 层工艺、板框尺寸、焊环与双面贴片加价项）。",
+              projectPath: join(REPO_ROOT, "benchmarks/real-world-showcase/easyeda-prompt-badge-4layer/project"),
+              badge: "4层 · 底层 U6 预警",
+            },
+            {
               id: "showcase-24v",
               tag: "零 Spec · 24V 工业网关换国产",
               title: "无需手写 eco-spec：自动追踪 24V→5V 网表，TPS54331 (8脚) 换国产芯洲 SCT2430 (9脚 ESOP-8, C509397)",
@@ -1003,6 +1024,34 @@ export async function startWorkbenchServer(options: {
           ...EMBED_SECURITY_HEADERS,
         });
         res.end(buf);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/dfm/audit") {
+        const body = await readJsonBody(req);
+        const report = await auditProjectDfm({
+          projectPath: typeof body.projectPath === "string" ? body.projectPath : undefined,
+          liveSessionId: typeof body.liveSessionId === "string" ? body.liveSessionId : undefined,
+          useLiveEda: Boolean(body.useLiveEda),
+        });
+        sendJson(res, 200, { report, markdown: formatDfmAuditMarkdown(report) });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/catalog/search") {
+        const body = await readJsonBody(req);
+        const query = String(body.query ?? "").trim();
+        if (!query) {
+          sendJson(res, 400, { error: "Missing query" });
+          return;
+        }
+        const result = await searchJlcCatalog({
+          query,
+          footprint: typeof body.footprint === "string" ? body.footprint : undefined,
+          preferBasic: body.preferBasic !== false,
+          live: body.live !== false,
+        });
+        sendJson(res, 200, result);
         return;
       }
 

@@ -350,6 +350,40 @@ export interface SmtPackArtifactPayload {
   }>;
 }
 
+export interface DfmAuditFinding {
+  ruleId: string;
+  title: string;
+  severity: "blocker" | "cost_adder" | "warning";
+  measured: string;
+  limit: string;
+  estimatedSurchargeCny?: number;
+  affectedItems: string[];
+  suggestion: string;
+}
+
+export interface DfmAuditReport {
+  projectPath: string;
+  pcbName: string;
+  manufacturable: boolean;
+  overallStatus: "PASS" | "COST_WARNING" | "BLOCKED";
+  summary: {
+    copperLayerCount: number;
+    boardSizeMm: string | null;
+    boardThicknessMm?: number;
+    topPartsCount: number;
+    bottomPartsCount: number;
+    minTraceMil: number | null;
+    minViaDrillMm: number | null;
+    minAnnularRingMm: number | null;
+    viaInPadCount: number;
+    blockerCount: number;
+    costAdderCount: number;
+    warningCount: number;
+    estimatedExtraFeeCny: number;
+  };
+  findings: DfmAuditFinding[];
+}
+
 export interface HarnessArtifact {
   artifact_id: string;
   run_id: string;
@@ -359,6 +393,7 @@ export interface HarnessArtifact {
   kind:
     | "overview"
     | "bom_diff"
+    | "dfm_audit"
     | "l2_circuit"
     | "multi_variant"
     | "markdown_report"

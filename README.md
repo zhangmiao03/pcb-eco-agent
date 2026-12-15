@@ -40,27 +40,28 @@
 ```text
 pcb-eco-agent/
 ├── apps/
-│   └── web/                  # Web 双视角交互工作台（极简复刻 + 专业 ECO 审计）
+│   └── web/                  # Web 双视角交互工作台（极简视图 + 专业 ECO 审计 + DFM 审板）
 ├── packages/
-│   ├── core/                 # 领域模型、确定性电路公式引擎、多模型 Harness 编排
-│   ├── eda-bridge/           # LCEDA-Pro CLI 桌面桥接、实时画板视察与事务执行器
-│   ├── eda-extension/        # 嘉立创EDA专业版伴侣插件（.eext 内嵌侧栏 + 选区直连）
-│   └── cli/                  # pcb-eco 命令行工具、Web 工作台服务与 eco-bench 评测套件
+│   ├── core/                 # 领域模型、电路公式引擎、JLCPCB DFM 审板内核、4 类可插拔拓扑适配器、10 厂商 Harness
+│   ├── eda-bridge/           # LCEDA-Pro 桌面桥接（含串口锁）、.eprj3/.eprj2 解析、动态立创搜库+磁盘缓存、投产打包
+│   ├── eda-extension/        # 嘉立创EDA专业版伴侣插件（v0.1.2 .eext 内嵌侧栏 + 选区直连）
+│   └── cli/                  # pcb-eco 命令行工具、模块化 Harness 引擎、工作台服务与 eco-bench 评测套件
 ├── skills/
-│   └── pcb-eco-agent/        # Agent Skill 定义（SKILL.md，教外部 AI 直接调用 CLI）
+│   └── pcb-eco-agent/        # Agent Skill 定义（SKILL.md v0.4.0，教外部 AI 直接调用 pcb-eco CLI）
 ├── benchmarks/
-│   └── cases/                # 3 个正常工程 + 2 个异常边界验收样例与实测记录
-├── benchmarks/real-world-showcase/ # 零手写 eco-spec 的真实场景展示工程（24V 工业网关）
+│   ├── cases/                # 3 个正常工程 + 2 个异常边界验收样例与实测记录
+│   ├── real-world-showcase/  # 真实公开复杂板 + 24V 工业网关实战展示工程
+│   └── results/              # eco-bench 同版本多厂商实测归档
 ├── docs/
 │   ├── ARCHITECTURE.md       # 系统架构与 LCEDA-Pro 实测接口边界
-│   ├── ACCEPTANCE_MATRIX.md  # 立项目标验收对照表（含 10 家模型厂商矩阵）
+│   ├── ACCEPTANCE_MATRIX.md  # 立项目标验收对照表（含真实开源板验证与 10 家模型矩阵）
 │   └── ROADMAP.md            # 分阶段研发与公测路线图
 └── scripts/                  # 本地环境探测与 LCEDA-Pro 实测探针脚本
 ```
 
 ## 四、项目当前状态（如实标注）
 
-> 当前处于 **Phase 3+ 工程与 Harness 完整闭环阶段（M1–M4 + 通用零 Spec L2 跨型号替换 + 多模态手册提取 + Live GUI 直连 + 嘉立创 SMT 一键投产包 + 48 / 48 自动化测试与 5 / 5 验收全绿）**，以下状态随每次真实 Commit 同步更新：
+> 当前处于 **Phase 3+ 完整闭环与真实开源复杂板实战阶段（M1–M4 + DFM 工艺审板 + `.eprj2/.eprj3` 双格式解析 + 动态立创搜库 + 4 类多拓扑适配器 + `.eext v0.1.2` 伴侣侧栏 + 2 块真实开源/官方复杂板全链路实测 + 61 / 61 自动化测试全绿）**，以下状态随每次真实 Commit 同步更新：
 
 - [x] 完成立项架构设计、目标验收矩阵与 Monorepo 初始化
 - [x] 完成本机 `LCEDA-Pro v4.1.128`（macOS arm64，半离线模式）全链路探针实测
@@ -74,9 +75,14 @@ pcb-eco-agent/
 - [x] **Agent Skill + `pcb-eco` 开放命令集**：新增 `live --inspect/--highlight/--clear`、`verify`、`divider`、`diagnose --live`、`eco-l2 --live --dry-run` 等命令并配套 `skills/pcb-eco-agent/SKILL.md`，让外部 AI Agent 直接调用无需配置 MCP
 - [x] **嘉立创 SMT 一键投产下单包**：通过 `pcb_ManufactureData` 静默接口一键导出原生 UTF-16LE（`FF FE` BOM）制表符分隔 `JLCPCB_BOM.csv`、`JLCPCB_CPL.csv`（mm）、`JLCPCB_Gerber.zip`、新手零门槛 FR-4 下单参数卡与直达嘉立创 PCB/SMT/商城配单 URL（支持 `pcb-eco export-smt` / Web 工作台一键触发）
 - [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计 + SSE 流式纠偏**：Web 工作台一键「直连当前 EDA 窗口」只读挂载 `嘉立创EDA(专业版)`，支持 `generateIndicatorMarkers` 画布高亮、**`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）**多模态视觉 `HardwareAudit/v1` 与 Token 级 SSE 流式输出（`thought.delta` / `message.delta`）及运行中实时纠偏（Steer）
-- [x] **嘉立创EDA专业版伴侣插件（`.eext` 内嵌侧栏）+ 极简工作台**：新增 `packages/eda-extension`（打包产物 `pcb-eco-agent_v0.1.0.eext`，工作台首页支持一键下载 `GET /api/v1/eda/extension.eext`），可在嘉立创EDA顶部菜单通过 `SYS_IFrame` 直接呼出 `?embed=eda` 窄侧栏并读取画布选区（`SCH_SelectControl` / `PCB_SelectControl`）；Web 工作台默认切换为清晰「极简视图」、空画布直连自动降噪、动态上下文追问与 Markdown 排版报告
+- [x] **嘉立创EDA专业版伴侣插件（`.eext v0.1.2` 内嵌侧栏）+ 极简工作台**：新增 `packages/eda-extension`（工作台首页支持一键下载 `.eext`），可在嘉立创EDA顶部菜单通过 `SYS_IFrame` 直接呼出 `?embed=eda` 窄侧栏并实时同步画布选区（`SCH_SelectControl` / `PCB_SelectControl`）；Web 工作台支持直接粘贴/拖入手册截图（悬浮缩略预览）、`DFM 审板` 标签页与会话清理/删除
+- [x] **嘉立创生产前 DFM 审板 × 动态搜库 × 4 类多拓扑替换 × `.eprj2` 支持（真实复杂板实测通过）**：
+  - 规则审板 (`pcb-eco dfm`)：覆盖板框 `100×100mm` 界限、铜层与板厚、最小线宽/孔径/焊环、盘中孔与双面贴片加价预警；
+  - 动态立创搜库 (`pcb-eco search`)：直连 `LCEDA-Pro` 器件库并剔除 `C99xxxxxxx` 社区伪编号 + 本地磁盘 7 天缓存；
+  - 可插拔多拓扑替换 (`pcb-eco topology`)：支持 **Buck / LDO / RS485·CAN·UART / 功率 MOSFET** 4 类拓扑安全门禁；
+  - **2 块真实外部工程压力测试通过**：① [`Auroranchen/-PCB` 蓝桥杯 STM32G431 开发板](https://github.com/Auroranchen/-PCB)（`.eprj2` 10 页原理图 / 116 颗器件三端 100% 一致，检出 `115.0×90.0mm` 超尺寸与 `0.050mm` 窄焊环，34 颗泛用阻容收敛基础库省 ¥80）；② [`easyeda/using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai) 官方 4 层 LED 矩阵板（294/295 颗，识别 4 层叠层、`96.5×49.5mm`、Bottom 唯一器件 `U6` 双面贴片加价 +¥50，并定位 `U4 ME6211` LDO）。
 - [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 与 DeepSeek 真机 5/5 实测均已归档至 `benchmarks/results/SUMMARY.md`
-- [ ] 使用各厂商真实 API Key 跑满全球 10 家模型厂商同版本实测记录 + 开源广场真实老工程公测 + 录屏演示视频（Phase 4）
+- [ ] 使用各厂商真实 API Key 跑满全球 10 家模型厂商同版本实测记录 + 录屏演示视频（Phase 4）
 
 ### 快速体验（当前已可运行命令）
 
@@ -85,6 +91,10 @@ pnpm install && pnpm build && pnpm test
 # 1) Case 01 离线诊断 & 真机 L1 事务改图
 pnpm pcb-eco diagnose --project benchmarks/cases/case-01-smt-basic-costdown/project --target smt-costdown
 pnpm pcb-eco apply --project benchmarks/cases/case-01-smt-basic-costdown/project --out-project /tmp/case01-out --target smt-costdown
+# 1b) 嘉立创 DFM 工艺审板 / 立创动态搜库 / 多拓扑器件识别（支持 .eprj3 与 .eprj2）
+pnpm pcb-eco dfm --project benchmarks/real-world-showcase/stm32g431-lanqiao-devboard/stm32g431-lanqiao.eprj2
+pnpm pcb-eco search --query "10k 0805" --basic --live
+pnpm pcb-eco topology --project benchmarks/real-world-showcase/easyeda-prompt-badge-4layer/project
 # 2) Case 02 & 零 Spec 任意立创料号跨型号电源改版（支持 10 家模型 --vendor <vendor>）
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --out-project /tmp/case02-out
 pnpm pcb-eco eco-l2 --project benchmarks/real-world-showcase/industrial-24v-iot-hub/project --candidate C509397 --vendor deepseek --out-project /tmp/showcase-out

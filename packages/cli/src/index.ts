@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -646,6 +646,7 @@ async function runTopology(flags: Record<string, string | boolean>): Promise<voi
   const pinsBySymbolUuid = new Map<string, Array<{ pinNumber: string; pinName: string; net: string }>>();
 
   for (const schFile of parsed.schematicFiles) {
+    if (!existsSync(schFile)) continue;
     const docs = parseEdaDocStream(schFile);
     for (const doc of docs) {
       if (doc.docType !== "SYMBOL" || !doc.uuid) continue;

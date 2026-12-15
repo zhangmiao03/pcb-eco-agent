@@ -13,7 +13,7 @@
 - [x] `packages/core`：实现确定性电路公式引擎（LDO/DC-DC 反馈分压 + E24/E96 拟合、安全裕量检查）、中英文电气规格解析器、27 颗实测立创基础库索引与 BOM 分级诊断引擎（含「禁止耐压降级」护栏）+ 单元测试（`vitest` 6/6）
 - [x] `packages/eda-bridge` & `packages/cli`：实现 `.eprj3` 离线多文档解析器、Tier 1（`LIB_Device`）/ Tier 2（离线快照）双层解析器、`pcb-eco diagnose` CLI 与首个真实 `.eprj3` 工程 `case-01-smt-basic-costdown`
 - [x] `packages/core`：实现 10 家全球模型厂商统一 JSON Schema Harness 路由（`packages/core/src/llm-harness.ts`）与确定性门禁内核
-- [ ] **12/20 节点校准**：体验嘉立创官方专用 Agent，验证 `skills/pcb-eco-agent/SKILL.md` 与 `packages/mcp-server` 无缝对接方式
+- [x] **12/20 节点校准**：精简去除冗余自建 `packages/mcp-server`，收敛为「嘉立创EDA `.eext v0.1.2` 内嵌侧栏 + 纯净 `skills/pcb-eco-agent/SKILL.md` v0.4.0 + `pcb-eco` CLI」架构，供外部 AI Agent 直接调用
 
 ## Phase 2：原理图重构 + ECO 局部围栏 PCB 事务引擎（12.14 完成）
 - [x] 实现原理图 L1（1:1 `replace` + 回退原位复原）与 L2（非 Pin-to-Pin 拆线/换件/引脚几何重连 + 外围基础库分压阻容更新）执行器
@@ -21,11 +21,12 @@
 - [x] 实现三重闭环复验（`SCH_Drc` + `PCB_Drc.checkDetailed` + `format validate`）与自动回滚
 - [x] 打通全部 5 大验收样例（Case 01–05）并固化真实 `.eprj3` 产物与离线快照（15/15 自动化测试全绿）
 
-## Phase 3：Web 双视角工作台 + Skill/MCP + 社区公测（进行中）
-- [x] `apps/web` & `packages/cli/src/workbench-server.ts`：上线双视角交互工作台（`pnpm workbench`，支持「极简复刻视角 / 专业 ECO 审计视角」切换、本地 `.eprj3` 实时诊断、L2 跨型号公式/24V 越限交互实验台、一键真机复跑与 10 家模型厂商兼容矩阵）
-- [x] `packages/mcp-server` & `skills/pcb-eco-agent/SKILL.md`：发布标准 Stdio MCP Server（6 个强类型 ECO 工具 + `pcb-eco://vendors` 资源 + 集成测试全绿）与最新 Agent Skill
-- [x] `packages/cli/src/bench.ts`：实现 `eco-bench` 多厂商统一评测套件（确定性基线 `5/5` 已归档至 `benchmarks/results/deterministic.json`）
-- [ ] 选取立创开源广场 5+ 个热门但缺料/高贴片费的老工程跑出「现货基础库复活版」公测
+## Phase 3：Web 双视角工作台 + `.eext` 伴侣侧栏 + DFM/多拓扑 + 开源复杂板实测（已完成）
+- [x] `apps/web` & `packages/cli/src/workbench-server.ts`：上线融合底部托盘工作台、截图粘贴/拖拽与悬浮预览、实时窗口直连 + 视觉审计 + SSE 流式纠偏、`DFM 审板` 专属面板与一键 SMT 投产打包
+- [x] `packages/eda-extension` & `skills/pcb-eco-agent/SKILL.md`：发布 `pcb-eco-agent v0.1.2.eext`（软件内 `SYS_IFrame` 侧栏 + 画布选区同步）与 `SKILL.md v0.4.0`（开放 `diagnose`/`dfm`/`search`/`topology`/`verify`/`divider`/`eco-l2` 命令）
+- [x] `packages/core` & `packages/eda-bridge`：补齐嘉立创生产前 DFM 审板、动态立创搜库（过滤伪 ID + 7 天磁盘缓存）、4 类多拓扑适配器（Buck/LDO/接口/MOSFET）、CLI 串行互斥锁与 `.eprj2` 原生解析
+- [x] `packages/cli/src/bench.ts`：实现 `eco-bench` 多厂商统一评测套件（确定性基线 `5/5` 与 DeepSeek `5/5` 已归档至 `benchmarks/results/SUMMARY.md`）
+- [x] **真实开源/官方复杂板实测通过**：完成蓝桥杯 STM32G431 开发板（`.eprj2`，116 颗 10 页）与嘉立创官方 4 层 LED 矩阵板（`.eprj3`，294/295 颗）全链路压力测试
 - [ ] **01/15 前**：发布带 `#嘉立创EDA AI生态热身赛` 的实操对比视频参加「全民传播有礼」，收集社区真实试用反馈与 Issue
 
 ## Phase 4：10 家模型厂商 `eco-bench` 满额实测与终审交付（01.16 – 02.10）

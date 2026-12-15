@@ -1,5 +1,5 @@
-import { existsSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import {
   auditPcbDfm,
   type DfmAuditReport,
@@ -11,6 +11,7 @@ import {
   type PcbDfmGeometryInput,
 } from "@pcb-eco/core";
 import { LcedaCliClient } from "./cli-client.js";
+import { accumulatePolyPathBounds, extractPcbDfmGeometryFromEprj2 } from "./eprj2-reader.js";
 import { parseEdaDocStream, resolveEprj3Directory, type EdaDocRecord } from "./eprj3-reader.js";
 import { inspectLiveGuiSession, parseLiveEdaSessionId } from "./live-gui-bridge.js";
 
@@ -53,9 +54,13 @@ function rotatePoint(x: number, y: number, angleDeg: number): { rx: number; ry: 
 }
 
 /**
- * Extract structured PCB manufacturing geometry from a local `.eprj3` project's `.epcb2` file.
+ * Extract structured PCB manufacturing geometry from a local `.eprj3` directory or `.eprj2` SQLite file.
  */
 export function extractPcbDfmGeometryFromEprj3(inputPath: string): PcbDfmGeometryInput {
+  const abs = resolve(inputPath);
+  if (abs.toLowerCase().endsWith(".eprj2")) {
+    return extractPcbDfmGeometryFromEprj2(abs);
+  }
   const { projectDir } = resolveEprj3Directory(inputPath);
   const pcbFilePath = findFirstPcbFile(projectDir);
   const docs = parseEdaDocStream(pcbFilePath);
@@ -92,7 +97,9 @@ export function extractPcbDfmGeometryFromEprj3(inputPath: string): PcbDfmGeometr
   const activeRecords = dedupeLatestPcbRecords(pcbDoc.records);
   const layers = activeRecords.filter((r) => r.header.type === "LAYER");
   const copperLayers = layers.filter(
-    (l) => l.payload.use === true && ["TOP", "BOTTOM", "INNER"].includes(String(l.payload.layerType ?? "")),
+    (l) =>
+      l.payload.use === true &&
+      ["TOP", "BOTTOM", "INNER", "SIGNAL", "PLANE"].includes(String(l.payload.layerType ?? "")),
   );
   const copperLayerCount = Math.max(copperLayers.length, 2);
 
@@ -136,7 +143,11 @@ export function extractPcbDfmGeometryFromEprj3(inputPath: string): PcbDfmGeometr
           netName: typeof p.netName === "string" ? p.netName : undefined,
         });
       }
+    } else if (t === "ARC" && layerId === 11) {
+      updateBounds(outlineBbox, Number(p.startX), Number(p.startY));
+      updateBounds(outlineBbox, Number(p.endX), Number(p.endY));
     } else if (t === "POLY" && layerId === 11) {
+      accumulatePolyPathBounds(outlineBbox, p.path);
       const pts = Array.isArray(p.points) ? p.points : [];
       for (const pt of pts) {
         if (Array.isArray(pt) && pt.length >= 2) {
@@ -151,7 +162,7 @@ export function extractPcbDfmGeometryFromEprj3(inputPath: string): PcbDfmGeometr
         xMil: Number(p.x ?? p.centerX ?? 0),
         yMil: Number(p.y ?? p.centerY ?? 0),
         drillMil: Number(p.holeDiameter ?? p.drillWidth ?? p.innerDiameter ?? 12),
-        outerMil: Number(p.diameter ?? p.outerDiameter ?? 24),
+        outerMil: Number(p.viaDiameter ?? p.diameter ?? p.outerDiameter ?? 24),
         netName: typeof p.netName === "string" ? p.netName : undefined,
       });
     } else if (t === "STRING") {
@@ -231,13 +242,15 @@ export function extractPcbDfmGeometryFromEprj3(inputPath: string): PcbDfmGeometr
 }
 
 function findFirstPcbFile(projectDir: string): string {
-  const pcbDir = join(projectDir, "PCB");
-  if (existsSync(pcbDir)) {
-    const f = readdirSync(pcbDir).find((n) => n.endsWith(".epcb2"));
-    if (f) return join(pcbDir, f);
+  const queue = [projectDir];
+  while (queue.length > 0) {
+    const dir = queue.shift()!;
+    for (const entry of readdirSync(dir).sort()) {
+      const full = join(dir, entry);
+      if (entry.toLowerCase().endsWith(".epcb2")) return full;
+      if (statSync(full).isDirectory()) queue.push(full);
+    }
   }
-  const top = readdirSync(projectDir).find((n) => n.endsWith(".epcb2"));
-  if (top) return join(projectDir, top);
   throw new Error(`No .epcb2 file found under ${projectDir}`);
 }
 

@@ -91,8 +91,8 @@ export function diagnoseBom(
       continue;
     }
 
-    // 3. L1 Extended passive -> verified Basic Part exact convergence
-    if (part.partClass === "Extended Part" && part.passive) {
+    // 3. L1 Extended or unassigned passive -> verified Basic Part exact convergence
+    if (part.partClass !== "Basic Part" && part.passive) {
       const requiredV =
         part.passive.kind === "capacitor"
           ? Math.max(part.passive.voltageRatingV ?? 0, railV * 2)
@@ -100,9 +100,13 @@ export function diagnoseBom(
       const basicMatch = findBasicPassiveMatch(part.passive, part.footprint, requiredV);
       if (basicMatch) {
         l1ConvergeableParts++;
-        l1UniqueExtendedSkus.add(skuKey);
+        if (part.partClass === "Extended Part") {
+          l1UniqueExtendedSkus.add(skuKey);
+        }
         reasons.push(
-          `扩展库 ${part.passive.displayValue} (${part.footprint}) 可无损收敛至立创基础库 ${basicMatch.lcscId} (${basicMatch.name})`,
+          part.partClass === "Extended Part"
+            ? `扩展库 ${part.passive.displayValue} (${part.footprint}) 可无损收敛至立创基础库 ${basicMatch.lcscId} (${basicMatch.name})`
+            : `未绑定/泛用阻容 ${part.passive.displayValue} (${part.footprint ?? "通用"}) 可直接对齐立创基础库 ${basicMatch.lcscId} (${basicMatch.name})`,
         );
         items.push({
           designator: part.designator,

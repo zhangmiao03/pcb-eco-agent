@@ -10,6 +10,8 @@ import {
   type BomPartRecord,
 } from "@pcb-eco/core";
 
+import { readEprj2Project } from "./eprj2-reader.js";
+
 export interface EdaDocRecord {
   header: { type: string; id?: string; ticket?: number };
   payload: Record<string, unknown>;
@@ -106,7 +108,7 @@ export function resolveEprj3Directory(inputPath: string): { projectDir: string; 
     throw new Error(`Project path does not exist: ${abs}`);
   }
   const st = statSync(abs);
-  if (st.isFile() && abs.endsWith(".eprj3")) {
+  if (st.isFile() && (abs.endsWith(".eprj3") || abs.toLowerCase().endsWith(".eprj2"))) {
     return { projectDir: dirname(abs), manifestPath: abs };
   }
   if (st.isDirectory()) {
@@ -120,6 +122,9 @@ export function resolveEprj3Directory(inputPath: string): { projectDir: string; 
 }
 
 export function computeDirectoryHashes(dir: string): Record<string, string> {
+  if (statSync(dir).isFile()) {
+    return { [basename(dir)]: createHash("sha256").update(readFileSync(dir)).digest("hex") };
+  }
   const files = walkFiles(dir).sort();
   const hashes: Record<string, string> = {};
   for (const f of files) {
@@ -131,6 +136,10 @@ export function computeDirectoryHashes(dir: string): Record<string, string> {
 }
 
 export function readEprj3Project(inputPath: string): ParsedEprj3Project {
+  const abs = resolve(inputPath);
+  if (existsSync(abs) && statSync(abs).isFile() && abs.toLowerCase().endsWith(".eprj2")) {
+    return readEprj2Project(abs);
+  }
   const { projectDir, manifestPath } = resolveEprj3Directory(inputPath);
   const allFiles = walkFiles(projectDir);
   const schematicFiles = allFiles.filter((f) => f.endsWith(".esch2")).sort();

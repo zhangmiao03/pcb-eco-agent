@@ -203,8 +203,10 @@ export function ComposerDock({
   const shortProject = isLiveBound
     ? `已直连：${shortLiveName}`
     : projectPath
-      ? projectPath.split("/").slice(-2).join("/")
-      : "未绑定 .eprj3";
+      ? projectPath.toLowerCase().endsWith(".eprj2")
+        ? projectPath.split("/").slice(-1)[0]
+        : projectPath.split("/").slice(-2).join("/")
+      : "未绑定 .eprj3 / .eprj2";
 
   const liveUserSession = liveEdaStatus?.sessions.find(
     (s) => s.sessionId === liveEdaStatus.preferredUserSessionId,
@@ -219,13 +221,13 @@ export function ComposerDock({
       {openPopover === "project" && (
         <div className={popoverCls}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
-            绑定目标嘉立创EDA工程 (.eprj3) 或直连实时窗口
+            绑定目标嘉立创EDA工程 (.eprj3 / .eprj2) 或直连实时窗口
           </div>
           <input
             className="input mono"
             value={projectPath}
             onChange={(e) => onProjectPathChange(e.target.value)}
-            placeholder="/path/to/project.eprj3"
+            placeholder="/path/to/project.eprj3 or board.eprj2"
           />
           {liveEdaStatus?.connected && liveUserSession && onAttachLiveEda && (
             <button

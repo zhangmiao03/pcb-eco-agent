@@ -10,6 +10,7 @@ import {
   Eye,
   FileCode2,
   GitCompareArrows,
+  Layers,
   LayoutGrid,
   Maximize2,
   Minimize2,
@@ -20,6 +21,7 @@ import {
 import { BomAuditTable } from "./BomAuditTable";
 import type {
   BomDiagnosticReport,
+  DfmAuditReport,
   HarnessArtifact,
   HarnessRun,
   L2Plan,
@@ -51,7 +53,7 @@ interface Props {
   onClearHighlights?: () => void;
 }
 
-type PanelTab = "overview" | "bom" | "circuit" | "visual" | "smt" | "report";
+type PanelTab = "overview" | "bom" | "dfm" | "circuit" | "visual" | "smt" | "report";
 
 function formatReportInline(raw: string) {
   const normalized = raw.replace(/\$([^$]+)\$/g, (_, eq: string) =>
@@ -183,6 +185,8 @@ export function ArtifactDocPanel({
   useEffect(() => {
     if (selectedArtifact?.kind === "smt_pack") {
       setTab("smt");
+    } else if (selectedArtifact?.kind === "dfm_audit") {
+      setTab("dfm");
     }
   }, [selectedArtifact?.artifact_id, selectedArtifact?.kind]);
 
@@ -192,6 +196,9 @@ export function ArtifactDocPanel({
   const bomArtifact =
     (selectedArtifact?.kind === "bom_diff" ? selectedArtifact : undefined) ??
     latestReversed.find((a) => a.kind === "bom_diff");
+  const dfmArtifact =
+    (selectedArtifact?.kind === "dfm_audit" ? selectedArtifact : undefined) ??
+    latestReversed.find((a) => a.kind === "dfm_audit");
   const l2Artifact =
     (selectedArtifact?.kind === "l2_circuit" ? selectedArtifact : undefined) ??
     latestReversed.find((a) => a.kind === "l2_circuit");
@@ -209,6 +216,19 @@ export function ArtifactDocPanel({
     latestReversed.find((a) => a.kind === "markdown_report");
 
   const bomReport = bomArtifact?.payload as BomDiagnosticReport | undefined;
+  const dfmReport = dfmArtifact?.payload as DfmAuditReport | undefined;
+  const dfmAlertCount = dfmReport
+    ? dfmReport.summary.blockerCount + dfmReport.summary.costAdderCount
+    : 0;
+  const dfmHighlightItems = (dfmReport?.findings ?? []).flatMap((f) =>
+    f.affectedItems
+      .map((raw) => raw.replace(/\([^)]*\)$/, "").trim())
+      .filter((d) => /^[A-Z]+\d+/i.test(d))
+      .map((designator) => ({
+        designator,
+        level: (f.severity === "blocker" ? "error" : "warn") as "error" | "warn",
+      })),
+  );
   const hasRealBom = Boolean(bomReport && bomReport.summary.totalBomParts > 0);
   const l2Payload = l2Artifact?.payload as { input: L2Spec; plan: L2Plan } | undefined;
   const visualPayload = visualArtifact?.payload as VisualAuditArtifactPayload | undefined;
@@ -339,6 +359,16 @@ export function ArtifactDocPanel({
             BOM 变更 ({bomReport.items.length})
           </button>
         )}
+        {dfmReport && (
+          <button
+            type="button"
+            className={`output-nav-btn ${tab === "dfm" ? "active" : ""}`}
+            onClick={() => setTab("dfm")}
+          >
+            <Layers size={14} />
+            DFM 审板{dfmAlertCount > 0 ? ` (${dfmAlertCount})` : ""}
+          </button>
+        )}
         {l2Payload && (
           <button
             type="button"
@@ -445,6 +475,59 @@ export function ArtifactDocPanel({
                       {highlightMessage}
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* DFM Summary Card */}
+            {dfmReport && (
+              <div className="panel">
+                <div className="panel-header">
+                  <h4 className="panel-title">
+                    <Layers size={14} />
+                    嘉立创 DFM 工艺审板 ({dfmReport.pcbName})
+                  </h4>
+                  <span
+                    className={`badge mono ${
+                      dfmReport.overallStatus === "BLOCKED"
+                        ? "badge-danger"
+                        : dfmReport.overallStatus === "COST_WARNING"
+                          ? "badge-warn"
+                          : "badge-ok"
+                    }`}
+                  >
+                    {dfmReport.overallStatus === "BLOCKED"
+                      ? `${dfmReport.summary.blockerCount} 项阻断`
+                      : dfmReport.overallStatus === "COST_WARNING"
+                        ? `加价预警 ¥${dfmReport.summary.estimatedExtraFeeCny}`
+                        : "PASS"}
+                  </span>
+                </div>
+                <div
+                  className="panel-body"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ color: "var(--ink-2)" }}>
+                    {dfmReport.summary.copperLayerCount} 层 · {dfmReport.summary.boardSizeMm ?? "未识别"} mm · 板厚{" "}
+                    {dfmReport.summary.boardThicknessMm ?? 1.6}mm · Top {dfmReport.summary.topPartsCount}/Bot{" "}
+                    {dfmReport.summary.bottomPartsCount} · 最小线宽 {dfmReport.summary.minTraceMil ?? "—"}mil · 最小焊环{" "}
+                    {dfmReport.summary.minAnnularRingMm ?? "—"}mm
+                  </div>
+                  <button
+                    type="button"
+                    className="plan-btn"
+                    style={{ fontSize: 11.5, padding: "4px 10px" }}
+                    onClick={() => setTab("dfm")}
+                  >
+                    查看 DFM 详情 ›
+                  </button>
                 </div>
               </div>
             )}
@@ -586,6 +669,7 @@ export function ArtifactDocPanel({
                       onClick={() => {
                         onSelectArtifact(a);
                         if (a.kind === "bom_diff") setTab("bom");
+                        else if (a.kind === "dfm_audit") setTab("dfm");
                         else if (a.kind === "l2_circuit") setTab("circuit");
                         else if (a.kind === "visual_audit") setTab("visual");
                         else if (a.kind === "smt_pack") setTab("smt");
@@ -665,6 +749,144 @@ export function ArtifactDocPanel({
             )}
             <BomAuditTable report={bomReport} compact={viewMode === "maker"} />
           </>
+        )}
+
+        {tab === "dfm" && dfmReport && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div className="kpi-mini-grid">
+              <div className="kpi-mini">
+                <div className="kpi-mini-label">板层与厚度</div>
+                <div className="kpi-mini-val mono">
+                  {dfmReport.summary.copperLayerCount} 层 · {dfmReport.summary.boardThicknessMm ?? 1.6} mm
+                </div>
+              </div>
+              <div className="kpi-mini">
+                <div className="kpi-mini-label">板框尺寸</div>
+                <div className="kpi-mini-val mono">
+                  {dfmReport.summary.boardSizeMm ? `${dfmReport.summary.boardSizeMm} mm` : "未检测到闭合板框"}
+                </div>
+              </div>
+              <div className="kpi-mini">
+                <div className="kpi-mini-label">贴片面别分布</div>
+                <div className="kpi-mini-val mono">
+                  Top {dfmReport.summary.topPartsCount} / Bot {dfmReport.summary.bottomPartsCount}
+                </div>
+              </div>
+              <div className="kpi-mini">
+                <div className="kpi-mini-label">线宽 / 过孔 / 焊环</div>
+                <div className="kpi-mini-val mono" style={{ fontSize: 13 }}>
+                  {dfmReport.summary.minTraceMil ?? "—"}mil · 孔{dfmReport.summary.minViaDrillMm ?? "—"}mm · 环
+                  {dfmReport.summary.minAnnularRingMm ?? "—"}mm
+                </div>
+              </div>
+            </div>
+
+            {liveEdaConnected && onHighlightDesignators && dfmHighlightItems.length > 0 && (
+              <div className="panel" style={{ background: "#f8fafc", borderColor: "var(--border)" }}>
+                <div
+                  className="panel-body"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: "10px 12px",
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    <strong>DFM 风险位号定位</strong> · 共检出 {dfmHighlightItems.length} 处位号需重点核查
+                  </div>
+                  <button
+                    type="button"
+                    className="plan-btn plan-btn-primary"
+                    style={{ fontSize: 11.5, padding: "5px 10px", display: "inline-flex", alignItems: "center", gap: 5 }}
+                    disabled={highlighting}
+                    onClick={() => onHighlightDesignators(dfmHighlightItems, "pcb")}
+                  >
+                    <Crosshair size={12} />
+                    {highlighting ? "标注中..." : "在嘉立创 PCB 画布高亮风险位号"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="panel">
+              <div className="panel-header">
+                <h4 className="panel-title">
+                  <Layers size={14} />
+                  嘉立创工艺规则核对 ({dfmReport.findings.length})
+                </h4>
+                <span
+                  className={`badge mono ${
+                    dfmReport.overallStatus === "BLOCKED"
+                      ? "badge-danger"
+                      : dfmReport.overallStatus === "COST_WARNING"
+                        ? "badge-warn"
+                        : "badge-ok"
+                  }`}
+                >
+                  {dfmReport.overallStatus}
+                  {dfmReport.summary.estimatedExtraFeeCny > 0
+                    ? ` · 预计加价 ¥${dfmReport.summary.estimatedExtraFeeCny}`
+                    : ""}
+                </span>
+              </div>
+              {dfmReport.findings.length === 0 ? (
+                <div className="panel-body" style={{ fontSize: 12.5, color: "var(--ok)" }}>
+                  ✅ 所有实测几何与叠层参数均满足嘉立创常规经济工艺，无打回或额外加价风险。
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>级别</th>
+                        <th>工艺检查项</th>
+                        <th>实测值</th>
+                        <th>嘉立创标准</th>
+                        <th>建议措施 / 受影响位号</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dfmReport.findings.map((f) => (
+                        <tr key={f.ruleId}>
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            <span
+                              className={`badge ${
+                                f.severity === "blocker"
+                                  ? "badge-danger"
+                                  : f.severity === "cost_adder"
+                                    ? "badge-warn"
+                                    : "badge-muted"
+                              }`}
+                            >
+                              {f.severity === "blocker"
+                                ? "阻断"
+                                : f.severity === "cost_adder"
+                                  ? `加价${f.estimatedSurchargeCny ? ` +¥${f.estimatedSurchargeCny}` : ""}`
+                                  : "提示"}
+                            </span>
+                          </td>
+                          <td style={{ fontWeight: 600 }}>{f.title}</td>
+                          <td className="mono">{f.measured}</td>
+                          <td className="mono">{f.limit}</td>
+                          <td style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                            <div>{f.suggestion}</div>
+                            {f.affectedItems.length > 0 && (
+                              <div className="mono" style={{ marginTop: 4, fontSize: 11, color: "var(--ink-3)" }}>
+                                涉及：{f.affectedItems.join(", ")}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
         )}
 
         {tab === "visual" && visualPayload && (

@@ -35,7 +35,7 @@ import type {
   ViewMode,
 } from "./types";
 
-const PRIMARY_STARTER_IDS = new Set(["case-01", "case-02", "showcase-24v"]);
+const PRIMARY_STARTER_IDS = new Set(["real-stm32-lanqiao", "case-02", "showcase-24v"]);
 
 function computeContextualFollowups(
   activeConv: ConversationSummary | null,
@@ -50,11 +50,16 @@ function computeContextualFollowups(
   }
 
   const hasL2 = artifacts.some((a) => a.kind === "l2_circuit");
+  const hasDfm = artifacts.some((a) => a.kind === "dfm_audit");
+  const dfmPill = hasDfm
+    ? []
+    : ["执行嘉立创 DFM 工艺审板（检查超尺寸、双面贴片、线宽与盘中孔）"];
   if (hasL2) {
     return {
       pills: [
         "如果输入电压升到 24V 还能用这颗芯片吗？",
         "如果要求 +125℃ 工业宽温工况会怎么处理？",
+        ...dfmPill,
         "一键导出嘉立创 BOM / CPL / Gerber 投产下单包",
       ],
       isLiveEmptyCanvas: false,
@@ -65,6 +70,7 @@ function computeContextualFollowups(
     return {
       pills: [
         `把 ${bomReport.summary.l1ConvergeableParts} 颗扩展库器件批量收敛到立创基础库`,
+        ...dfmPill,
         "检查主电源芯片能否跨型号替换为国产现货",
         "一键导出嘉立创 BOM / CPL / Gerber 投产下单包",
       ],
@@ -75,6 +81,7 @@ function computeContextualFollowups(
   return {
     pills: [
       "扫描当前工程 BOM 基础库占比与耐压隐患",
+      ...dfmPill,
       "一键导出嘉立创 BOM / CPL / Gerber 投产下单包",
     ],
     isLiveEmptyCanvas: false,

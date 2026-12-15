@@ -671,6 +671,23 @@ export class PcbEcoHarnessEngine {
         summary: `${snapshot.diagnostic.summary.totalBomParts} 颗器件 · 基础库 ${snapshot.diagnostic.summary.currentBasicRatePct}% → ${snapshot.diagnostic.summary.projectedBasicRatePct}%`,
         payload: snapshot.diagnostic,
       });
+
+      try {
+        const liveDfm = await auditProjectDfm({
+          liveSessionId: snapshot.sessionId,
+          useLiveEda: true,
+        });
+        this.registerArtifact(run, {
+          title: `嘉立创 DFM 工艺审板报告 (${liveDfm.overallStatus})`,
+          filename: "jlcpcb-dfm-audit.json",
+          kind: "dfm_audit",
+          media_type: "application/json",
+          summary: `${liveDfm.summary.copperLayerCount}L · ${liveDfm.summary.blockerCount} 阻断 · ${liveDfm.summary.costAdderCount} 加价项 (预计 ¥${liveDfm.summary.estimatedExtraFeeCny})`,
+          payload: liveDfm,
+        });
+      } catch {
+        // Live DFM audit is best-effort during window attach
+      }
     }
 
     // Optional Multimodal Visual HardwareAudit/v1 on non-empty captured live canvas PNG
@@ -1636,11 +1653,11 @@ export class PcbEcoHarnessEngine {
                 });
                 this.registerArtifact(run, {
                   title: `嘉立创 DFM 工艺审板报告 (${report.overallStatus})`,
-                  filename: "jlcpcb-dfm-audit.md",
-                  kind: "markdown_report",
-                  media_type: "text/markdown",
+                  filename: "jlcpcb-dfm-audit.json",
+                  kind: "dfm_audit",
+                  media_type: "application/json",
                   summary: `${report.summary.copperLayerCount}L · ${report.summary.blockerCount} 阻断 · ${report.summary.costAdderCount} 加价项 (预计 ¥${report.summary.estimatedExtraFeeCny})`,
-                  payload: { markdown: formatDfmAuditMarkdown(report), report },
+                  payload: report,
                 });
                 return {
                   ok: true,
@@ -2163,23 +2180,67 @@ export class PcbEcoHarnessEngine {
         toolsElapsedMs += threeTrace.elapsedMs ?? 0;
         const tw = threeTrace.result?.data as ReturnType<typeof verifyThreeWayConsistency>;
 
+        let dfmReport: Awaited<ReturnType<typeof auditProjectDfm>> | undefined;
+        try {
+          const dfmTrace = await this.invokeTrackedTool(
+            run,
+            "eco_audit_dfm",
+            "执行嘉立创生产前 DFM 工艺审板",
+            run.projectPath.split("/").pop() ?? "PCB1",
+            { projectPath: run.projectPath },
+            async () => {
+              const liveSid = parseLiveEdaSessionId(run.projectPath);
+              const rep = await auditProjectDfm({
+                projectPath: liveSid ? undefined : run.projectPath,
+                liveSessionId: liveSid,
+                useLiveEda: Boolean(liveSid),
+              });
+              return {
+                ok: rep.manufacturable,
+                status: rep.manufacturable ? "success" : "blocked",
+                data: rep,
+                message: `DFM ${rep.overallStatus}：${rep.summary.copperLayerCount} 层 ${rep.summary.boardSizeMm ?? "未闭合"} mm · ${rep.summary.blockerCount} 阻断 · ${rep.summary.costAdderCount} 加价 (¥${rep.summary.estimatedExtraFeeCny})`,
+              };
+            },
+          );
+          toolsElapsedMs += dfmTrace.elapsedMs ?? 0;
+          dfmReport = dfmTrace.result?.data as Awaited<ReturnType<typeof auditProjectDfm>> | undefined;
+          if (dfmReport) {
+            this.registerArtifact(run, {
+              title: `嘉立创 DFM 工艺审板报告 (${dfmReport.overallStatus})`,
+              filename: "jlcpcb-dfm-audit.json",
+              kind: "dfm_audit",
+              media_type: "application/json",
+              summary: `${dfmReport.summary.copperLayerCount}L · ${dfmReport.summary.blockerCount} 阻断 · ${dfmReport.summary.costAdderCount} 加价项 (¥${dfmReport.summary.estimatedExtraFeeCny})`,
+              payload: dfmReport,
+            });
+          }
+        } catch {
+          // Graceful skip if fixture has no PCB geometry
+        }
+
         this.registerArtifact(run, {
           title: "供应链诊断报告 (Markdown)",
           filename: "diagnose-report.md",
           kind: "markdown_report",
           media_type: "text/markdown",
           summary: "完整可读 BOM 分级诊断与门禁拦截清单",
-          payload: formatDiagnosticMarkdown(diagReport),
+          payload: dfmReport
+            ? `${formatDiagnosticMarkdown(diagReport)}\n\n${formatDfmAuditMarkdown(dfmReport)}`
+            : formatDiagnosticMarkdown(diagReport),
         });
 
         const guarded = diagReport.items.filter((i) => i.action === "MANUAL_REVIEW");
         const answer = [
-          `已完成工程 **只读供应链齐套与裕量诊断**（未修改源 \`.eprj3\` 文件）：`,
+          `已完成工程 **只读供应链齐套、裕量与 DFM 工艺双审**（未修改源工程文件）：`,
           ``,
           `- **基础库占比**：当前 \`${diagReport.summary.currentBasicRatePct}%\`（${diagReport.summary.basicPartCount}/${diagReport.summary.totalBomParts}）→ 可无损提升至 **\`${diagReport.summary.projectedBasicRatePct}%\`**`,
           `- **预计节省 SMT 换料费**：**¥${diagReport.summary.estimatedFeederFeeSavedCny}**（按 ¥20/种扩展料参考费率）`,
+          dfmReport
+            ? `- **嘉立创 DFM 审板（${dfmReport.overallStatus}）**：\`${dfmReport.summary.copperLayerCount} 层 · ${dfmReport.summary.boardSizeMm ?? "未识别"} mm · Top ${dfmReport.summary.topPartsCount}/Bot ${dfmReport.summary.bottomPartsCount}\` · 最小线宽 \`${dfmReport.summary.minTraceMil ?? "—"} mil\` · 最小焊环 \`${dfmReport.summary.minAnnularRingMm ?? "—"} mm\`（${dfmReport.summary.blockerCount} 项工艺阻断 / ${dfmReport.summary.costAdderCount} 项加价预警 ¥${dfmReport.summary.estimatedExtraFeeCny}）`
+            : `- **嘉立创 DFM 审板**：未提供 PCB 几何或已跳过`,
           guarded.length > 0
-            ? `- **安全门禁主动保护（${guarded.length} 颗）**：${guarded.map((g) => `\`${g.designator}\` (${g.reasons[0] ?? "需人工核验"})`).join("；")}`
+            ? `- **人工复核/护栏项（${guarded.length} 颗）**：${guarded.slice(0, 4).map((g) => `\`${g.designator}\``).join("、")}${guarded.length > 4 ? " 等" : ""}`
             : `- **电气安全裕量**：未检出耐压降级风险`,
         ].join("\n");
 
@@ -2197,7 +2258,7 @@ export class PcbEcoHarnessEngine {
                 id: "readonly_sha",
                 title: "源工程只读完整性核对",
                 status: "passed",
-                scope: [".eprj3 目录全部文件 SHA-256"],
+                scope: ["工程文件 SHA-256"],
                 findings: ["本次任务为只读诊断，源工程 0 写入"],
               },
               {
@@ -2205,8 +2266,22 @@ export class PcbEcoHarnessEngine {
                 title: "原理图 / PCB / BOM 三端位号核对",
                 status: tw.consistent ? "passed" : "failed",
                 scope: ["SCH 图元", "PCB 封装", "BOM 导出项"],
-                findings: [`三端数量：SCH=${tw.schCount}, PCB=${tw.pcbCount}, BOM=${tw.bomCount}`],
+                findings: [`三端数量：SCH=${tw.schCount}, PCB=${tw.pcbCount}, BOM=${tw.bomCount}${tw.extraInPcb.length ? `（PCB 多出 ${tw.extraInPcb.join(",")}）` : ""}`],
               },
+              ...(dfmReport
+                ? [
+                    {
+                      id: "dfm_audit",
+                      title: `嘉立创生产前 DFM 工艺审板 (${dfmReport.overallStatus})`,
+                      status: (dfmReport.manufacturable ? "passed" : "failed") as "passed" | "failed",
+                      scope: [
+                        `${dfmReport.summary.copperLayerCount}L PCB`,
+                        dfmReport.summary.boardSizeMm ?? "BoardOutline",
+                      ],
+                      findings: dfmReport.findings.map((f) => `${f.title}：${f.measured}`),
+                    },
+                  ]
+                : []),
             ],
           },
           startedEpoch,

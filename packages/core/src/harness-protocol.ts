@@ -144,7 +144,7 @@ export interface HarnessArtifactV1 {
   conversation_id: string;
   title: string;
   filename: string;
-  kind: "overview" | "bom_diff" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit" | "smt_pack";
+  kind: "overview" | "bom_diff" | "dfm_audit" | "l2_circuit" | "multi_variant" | "markdown_report" | "visual_audit" | "smt_pack";
   media_type: string;
   sha256: string;
   createdAt: string;
@@ -208,8 +208,11 @@ export function parseHardwarePromptIntent(
   const text = prompt.trim();
   const lower = text.toLowerCase();
 
+  const explicitWriteRequested =
+    /执行改图|批量替换|跨型号重构|跨型号替换|派生|derive|apply/i.test(text);
   const readOnlyRequested =
-    /只诊断|仅诊断|不要改图|不改图|只看|只分析|read[- ]?only|只计划/i.test(text);
+    /只诊断|仅诊断|不要改图|不改图|只看|只分析|只读|read[- ]?only|只计划/i.test(text) ||
+    (!explicitWriteRequested && /dfm|审板|工艺体检|盘中孔|焊环|双面贴片/i.test(text));
 
   const simulateCollision =
     /碰撞|干涉|重叠|禁区|回滚测试|collision|case\s*0?5/i.test(text) ||
