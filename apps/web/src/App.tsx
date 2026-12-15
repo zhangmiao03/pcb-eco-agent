@@ -916,7 +916,7 @@ export function App() {
                           gap: 5,
                           whiteSpace: "nowrap",
                         }}
-                        title="在嘉立创EDA 设置 → 扩展 → 扩展管理器 → 导入此 .eext 文件"
+                        title="在嘉立创EDA 高级 (A) → 扩展管理器... → 导入扩展，选择此 .eext 文件"
                       >
                         <Download size={13} />
                         下载嘉立创插件 (.eext)

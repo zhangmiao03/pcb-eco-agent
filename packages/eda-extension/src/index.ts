@@ -119,7 +119,7 @@ export function aboutPcbEcoAgent(): void {
       "",
       "使用前提：",
       "1. 在终端运行：pnpm workbench（监听 http://127.0.0.1:3180）",
-      "2. 在扩展管理器中启用本插件的「外部交互」权限",
+      "2. 在「高级 (A) → 扩展管理器...」中勾选本插件的「允许外部交互」与「显示在顶部菜单」",
     ].join("\n"),
     "关于 PCB ECO Agent",
   );

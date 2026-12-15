@@ -6,7 +6,7 @@
   "version": "0.1.0",
   "publisher": "zhangmiao03",
   "engines": {
-    "eda": "^3.2.0"
+    "eda": ">=2.2.0"
   },
   "license": "MIT",
   "repository": {
