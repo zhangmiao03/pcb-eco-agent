@@ -51,6 +51,9 @@ importers:
       '@pcb-eco/eda-bridge':
         specifier: workspace:*
         version: link:../eda-bridge
+      '@pcb-eco/mcp-server':
+        specifier: workspace:*
+        version: link:../mcp-server
 
   packages/core: {}
 

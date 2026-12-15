@@ -10,7 +10,8 @@
   },
   "dependencies": {
     "@pcb-eco/core": "workspace:*",
-    "@pcb-eco/eda-bridge": "workspace:*"
+    "@pcb-eco/eda-bridge": "workspace:*",
+    "@pcb-eco/mcp-server": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

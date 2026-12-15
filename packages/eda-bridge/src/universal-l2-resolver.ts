@@ -14,6 +14,7 @@ import {
 } from "@pcb-eco/core";
 import { LcedaCliClient } from "./cli-client.js";
 import { readEprj3Project } from "./eprj3-reader.js";
+import { listLiveEdaSessions, parseLiveEdaSessionId } from "./live-gui-bridge.js";
 
 const GND_NET_REGEX = /^(GND|PGND|AGND|DGND|VSS|GNDD|GNDA|0)$/i;
 const STANDARD_RAILS_V = [1.2, 1.5, 1.8, 2.5, 3.3, 5.0, 9.0, 12.0, 15.0, 24.0];
@@ -339,7 +340,9 @@ export interface UniversalL2Resolution {
  * and produces a verified L2CrossModelInput ready for planL2CrossModelEco / executeL2CrossModelEco.
  */
 export async function resolveUniversalL2Input(options: {
-  projectPath: string;
+  projectPath?: string;
+  liveSessionId?: string;
+  useLiveEda?: boolean;
   candidateLcscId: string;
   targetDesignator?: string;
   overrideVinV?: number;
@@ -357,54 +360,14 @@ export async function resolveUniversalL2Input(options: {
   client?: LcedaCliClient;
 }): Promise<UniversalL2Resolution> {
   const client = options.client ?? new LcedaCliClient();
-  const parsed = readEprj3Project(options.projectPath);
   const candidateId = options.candidateLcscId.trim().toUpperCase();
+  const effectiveLiveSessionId =
+    options.liveSessionId?.trim() || parseLiveEdaSessionId(options.projectPath);
 
   const doc = await client.doctor();
   if (!doc.ok || !doc.value?.connected) {
     throw new Error("LCEDA-Pro bridge is not connected; cannot perform live zero-spec resolution.");
   }
-
-  const sessions = await client.sessionList();
-  const aliveSession = sessions.value?.find((s) => (s as { status?: string }).status === "alive");
-  let rootSessionId = aliveSession?.sessionId;
-  let createdRoot = false;
-  if (!rootSessionId) {
-    const tmp = await client.open({ headless: true });
-    if (!tmp.ok || !tmp.value?.sessionId) throw new Error("Failed to open LCEDA-Pro root session");
-    rootSessionId = tmp.value.sessionId;
-    createdRoot = true;
-  }
-
-  let projectsRoot: string;
-  try {
-    const pRes = await client.invoke<{ projects: string[] }>({
-      sessionId: rootSessionId,
-      code: `return { projects: await eda.sys_FileSystem.getProjectsPaths() };`,
-    });
-    if (!pRes.ok || !pRes.value?.projects?.[0]) {
-      throw new Error("Failed to resolve SYS_FileSystem.getProjectsPaths()");
-    }
-    projectsRoot = pRes.value.projects[0];
-  } finally {
-    if (createdRoot && rootSessionId) await client.sessionClose(rootSessionId, true);
-  }
-
-  const stagingDir = join(projectsRoot, `pcb-eco-uprobe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-  mkdirSync(stagingDir, { recursive: true });
-  cpSync(parsed.projectDir, stagingDir, { recursive: true });
-  const manifest = readdirSync(stagingDir).find((f) => f.endsWith(".eprj3"));
-  if (!manifest) {
-    rmSync(stagingDir, { recursive: true, force: true });
-    throw new Error(`No .eprj3 manifest found in ${parsed.projectDir}`);
-  }
-
-  const opened = await client.open({ path: join(stagingDir, manifest), headless: true });
-  if (!opened.ok || !opened.value?.sessionId) {
-    rmSync(stagingDir, { recursive: true, force: true });
-    throw new Error(`Failed to open staged project for netlist probe: ${JSON.stringify(opened.error)}`);
-  }
-  const sessionId = opened.value.sessionId;
 
   interface ProbePayload {
     netlistRaw: string;
@@ -425,70 +388,163 @@ export async function resolveUniversalL2Input(options: {
     >;
   }
 
-  let payload: ProbePayload;
-  try {
-    const res = await client.invoke<ProbePayload>({
-      sessionId,
-      timeoutMs: 90_000,
-      args: { candidateLcscId: candidateId, targetDesignator: options.targetDesignator ?? null },
-      code: `
-        const { candidateLcscId } = __CLI__.args;
+  const probeScript = `
+    const { candidateLcscId, isLiveSession } = __CLI__.args;
+    let prevDoc = null;
+    let switchedTab = false;
+    try {
+      if (isLiveSession) {
+        prevDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
+      } else {
         for (let i = 0; i < 30; i++) {
           await eda.dmt_Project.waitForReady(undefined, 10000).catch(() => false);
           const info = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
           if (info?.uuid) break;
           await new Promise(r => eda.sys_Timer.setTimeoutTimer("up-p-" + i + "-" + Math.random(), 400, r));
         }
+      }
+
+      if (!isLiveSession || prevDoc?.documentType !== 1) {
         const schematics = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
         const page = schematics[0]?.page?.[0];
-        if (!page) throw new Error("Schematic page missing in staged project");
-        const tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
-        if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000);
-        await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
-
-        const netlistRaw = await eda.sch_Netlist.getNetlist("JLCEDA");
-        if (typeof netlistRaw !== "string") throw new Error("SCH_Netlist.getNetlist returned empty");
-
-        const fetchDev = async (cid) => {
-          const d = await eda.lib_Device.getByLcscIds(cid);
-          if (!d) return null;
-          const sym = await eda.lib_Symbol.getGeometry(d.symbolUuid, d.libraryUuid).catch(() => null);
-          const symbolPins = (sym?.pins || []).map(p => ({
-            pinNumber: String(p.pinNumber),
-            pinName: String(p.pinName || p.pinNumber),
-          }));
-          return {
-            name: d.name,
-            footprint: d.footprint?.displaytitle || d.otherProperty?.["Supplier Footprint"],
-            otherProperty: d.otherProperty || {},
-            symbolPins,
-          };
-        };
-
-        const candDev = await fetchDev(candidateLcscId);
-        if (!candDev) throw new Error("在立创元件库中未找到候选器件: " + candidateLcscId);
-
-        const nl = JSON.parse(netlistRaw);
-        const comps = Object.values(nl?.components || {});
-        const oldDevMap = {};
-        for (const c of comps) {
-          const des = String(c?.props?.Designator || "");
-          const cid = String(c?.props?.["Supplier Part"] || "").trim().toUpperCase();
-          if (des.startsWith("U") && cid && !oldDevMap[cid]) {
-            const dev = await fetchDev(cid).catch(() => null);
-            if (dev) oldDevMap[cid] = dev;
+        if (!page) throw new Error("当前工程未找到原理图页，无法解析网络表");
+        if (prevDoc?.uuid !== page.uuid || !prevDoc?.tabId) {
+          const tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
+          if (tabId) {
+            if (!prevDoc?.tabId || tabId !== prevDoc.tabId) switchedTab = true;
+            await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000);
           }
         }
-        return { netlistRaw, candDev, oldDevMap };
-      `,
+      }
+      await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
+
+      const netlistRaw = await eda.sch_Netlist.getNetlist("JLCEDA");
+      if (typeof netlistRaw !== "string") throw new Error("SCH_Netlist.getNetlist returned empty");
+
+      const fetchDev = async (cid) => {
+        const d = await eda.lib_Device.getByLcscIds(cid);
+        if (!d) return null;
+        const sym = await eda.lib_Symbol.getGeometry(d.symbolUuid, d.libraryUuid).catch(() => null);
+        const symbolPins = (sym?.pins || []).map(p => ({
+          pinNumber: String(p.pinNumber),
+          pinName: String(p.pinName || p.pinNumber),
+        }));
+        return {
+          name: d.name,
+          footprint: d.footprint?.displaytitle || d.otherProperty?.["Supplier Footprint"],
+          otherProperty: d.otherProperty || {},
+          symbolPins,
+        };
+      };
+
+      const candDev = await fetchDev(candidateLcscId);
+      if (!candDev) throw new Error("在立创元件库中未找到候选器件: " + candidateLcscId);
+
+      const nl = JSON.parse(netlistRaw);
+      const comps = Object.values(nl?.components || {});
+      const oldDevMap = {};
+      for (const c of comps) {
+        const des = String(c?.props?.Designator || "");
+        const cid = String(c?.props?.["Supplier Part"] || "").trim().toUpperCase();
+        if (des.startsWith("U") && cid && !oldDevMap[cid]) {
+          const dev = await fetchDev(cid).catch(() => null);
+          if (dev) oldDevMap[cid] = dev;
+        }
+      }
+      return { netlistRaw, candDev, oldDevMap };
+    } finally {
+      if (isLiveSession && switchedTab && prevDoc?.tabId) {
+        await eda.dmt_EditorControl.activateDocument(prevDoc.tabId).catch(() => false);
+      }
+    }
+  `;
+
+  let payload: ProbePayload;
+
+  if (effectiveLiveSessionId || options.useLiveEda) {
+    const status = await listLiveEdaSessions(client);
+    const targetSess = effectiveLiveSessionId
+      ? status.sessions.find((s) => s.sessionId === effectiveLiveSessionId)
+      : status.sessions.find((s) => s.sessionId === status.preferredUserSessionId) ??
+        status.sessions[0];
+    if (!targetSess) {
+      throw new Error(
+        effectiveLiveSessionId
+          ? `Live JLCEDA session not found or not alive: ${effectiveLiveSessionId}`
+          : "未检测到打开的嘉立创EDA专业版工程窗口，无法读取实时原理图网表。",
+      );
+    }
+    const res = await client.invoke<ProbePayload>({
+      sessionId: targetSess.sessionId,
+      timeoutMs: 90_000,
+      args: { candidateLcscId: candidateId, isLiveSession: true },
+      code: probeScript,
     });
     if (!res.ok || !res.value) {
-      throw new Error(`Zero-spec netlist probe failed: ${JSON.stringify(res.error)}`);
+      throw new Error(`Zero-spec live netlist probe failed: ${JSON.stringify(res.error)}`);
     }
     payload = res.value;
-  } finally {
-    await client.sessionClose(sessionId, true).catch(() => null);
-    rmSync(stagingDir, { recursive: true, force: true });
+  } else {
+    if (!options.projectPath) {
+      throw new Error("Either projectPath or liveSessionId must be provided to resolveUniversalL2Input.");
+    }
+    const parsed = readEprj3Project(options.projectPath);
+    const sessions = await client.sessionList();
+    const aliveSession = sessions.value?.find((s) => (s as { status?: string }).status === "alive");
+    let rootSessionId = aliveSession?.sessionId;
+    let createdRoot = false;
+    if (!rootSessionId) {
+      const tmp = await client.open({ headless: true });
+      if (!tmp.ok || !tmp.value?.sessionId) throw new Error("Failed to open LCEDA-Pro root session");
+      rootSessionId = tmp.value.sessionId;
+      createdRoot = true;
+    }
+
+    let projectsRoot: string;
+    try {
+      const pRes = await client.invoke<{ projects: string[] }>({
+        sessionId: rootSessionId,
+        code: `return { projects: await eda.sys_FileSystem.getProjectsPaths() };`,
+      });
+      if (!pRes.ok || !pRes.value?.projects?.[0]) {
+        throw new Error("Failed to resolve SYS_FileSystem.getProjectsPaths()");
+      }
+      projectsRoot = pRes.value.projects[0];
+    } finally {
+      if (createdRoot && rootSessionId) await client.sessionClose(rootSessionId, true);
+    }
+
+    const stagingDir = join(projectsRoot, `pcb-eco-uprobe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    mkdirSync(stagingDir, { recursive: true });
+    cpSync(parsed.projectDir, stagingDir, { recursive: true });
+    const manifest = readdirSync(stagingDir).find((f) => f.endsWith(".eprj3"));
+    if (!manifest) {
+      rmSync(stagingDir, { recursive: true, force: true });
+      throw new Error(`No .eprj3 manifest found in ${parsed.projectDir}`);
+    }
+
+    const opened = await client.open({ path: join(stagingDir, manifest), headless: true });
+    if (!opened.ok || !opened.value?.sessionId) {
+      rmSync(stagingDir, { recursive: true, force: true });
+      throw new Error(`Failed to open staged project for netlist probe: ${JSON.stringify(opened.error)}`);
+    }
+    const sessionId = opened.value.sessionId;
+
+    try {
+      const res = await client.invoke<ProbePayload>({
+        sessionId,
+        timeoutMs: 90_000,
+        args: { candidateLcscId: candidateId, isLiveSession: false },
+        code: probeScript,
+      });
+      if (!res.ok || !res.value) {
+        throw new Error(`Zero-spec netlist probe failed: ${JSON.stringify(res.error)}`);
+      }
+      payload = res.value;
+    } finally {
+      await client.sessionClose(sessionId, true).catch(() => null);
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
   }
 
   // First pass trace to find which IC is targeted so we can attach full LIB_Device props

@@ -91,6 +91,10 @@ export function App() {
   const canModifyHostIFrame =
     typeof window !== "undefined" &&
     typeof window.eda?.sys_IFrame?.modifyIFrame === "function";
+  const [liveSelectedParts, setLiveSelectedParts] = useState<
+    Array<{ designator: string; name?: string; lcscId?: string }>
+  >([]);
+  const liveSelKeyRef = useRef("");
 
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -234,6 +238,78 @@ export function App() {
       void fetchVendorModels(vendor, sessionApiKey, baseUrlOverride);
     }
   }, [vendor, vendorModelsMap, fetchVendorModels, sessionApiKey, baseUrlOverride]);
+
+  useEffect(() => {
+    if (!initialQuery.embedMode) return;
+    if (typeof window === "undefined" || !window.eda?.dmt_SelectControl) return;
+
+    let cancelled = false;
+    const syncSelected = async () => {
+      if (cancelled || document.hidden) return;
+      try {
+        const doc = await window.eda?.dmt_SelectControl?.getCurrentDocumentInfo?.();
+        const rawList =
+          doc?.documentType === 1
+            ? await window.eda?.sch_SelectControl?.getAllSelectedPrimitives?.()
+            : doc?.documentType === 3
+              ? await window.eda?.pcb_SelectControl?.getAllSelectedPrimitives?.()
+              : [];
+        if (!Array.isArray(rawList)) return;
+
+        const seen = new Set<string>();
+        const next: Array<{ designator: string; name?: string; lcscId?: string }> = [];
+        for (const item of rawList) {
+          if (!item || typeof item !== "object") continue;
+          let des = "";
+          let name = "";
+          let lcscId = "";
+          try {
+            const dg = (item as { getState_Designator?: () => unknown }).getState_Designator;
+            const rawDes = typeof dg === "function" ? await dg.call(item) : (item as { designator?: unknown }).designator;
+            des = String(rawDes ?? "").trim();
+          } catch {
+            des = "";
+          }
+          if (!des || seen.has(des)) continue;
+          seen.add(des);
+          try {
+            const ng = (item as { getState_ManufacturerId?: () => unknown; getState_Name?: () => unknown })
+              .getState_ManufacturerId ??
+              (item as { getState_Name?: () => unknown }).getState_Name;
+            if (typeof ng === "function") name = String((await ng.call(item)) ?? "").trim();
+            const sg = (item as { getState_SupplierId?: () => unknown }).getState_SupplierId;
+            if (typeof sg === "function") lcscId = String((await sg.call(item)) ?? "").trim();
+          } catch {
+            // optional metadata
+          }
+          next.push({
+            designator: des,
+            name: name || undefined,
+            lcscId: lcscId || undefined,
+          });
+          if (next.length >= 6) break;
+        }
+        const key = next.map((p) => `${p.designator}:${p.lcscId ?? ""}`).join("|");
+        if (key !== liveSelKeyRef.current) {
+          liveSelKeyRef.current = key;
+          if (!cancelled) setLiveSelectedParts(next);
+        }
+      } catch {
+        // read-only polling never interrupts user interaction
+      }
+    };
+
+    void syncSelected();
+    const timer = window.setInterval(() => {
+      if (!busy) void syncSelected();
+    }, 1500);
+    window.addEventListener("focus", syncSelected);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncSelected);
+    };
+  }, [initialQuery.embedMode, busy]);
 
   const attachRunStream = useCallback(
     (convId: string, runId: string) => {
@@ -644,6 +720,68 @@ export function App() {
     artifacts,
   );
 
+  const liveSelectionStrip =
+    embedMode && liveSelectedParts.length > 0 ? (
+      <div className="center-col">
+        <div className="live-sel-strip">
+          <span className="live-sel-label">
+            已选{" "}
+            <strong>
+              {liveSelectedParts
+                .slice(0, 3)
+                .map((p) => (p.name ? `${p.designator}(${p.name})` : p.designator))
+                .join(" · ")}
+              {liveSelectedParts.length > 3 ? ` 等${liveSelectedParts.length}颗` : ""}
+            </strong>
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="live-sel-btn"
+              disabled={busy}
+              onClick={() => {
+                const list = liveSelectedParts.map((p) => p.designator).join(", ");
+                void startOrSendPrompt({
+                  text: `检查当前画布选中器件 ${list} 的立创基础库状态、耐压/温区裕量与低成本基础库替代建议`,
+                });
+              }}
+            >
+              查基础库
+            </button>
+            <button
+              type="button"
+              className="live-sel-btn"
+              disabled={busy}
+              onClick={() => {
+                const first = liveSelectedParts[0];
+                setPrompt(
+                  `帮我把当前画布选中的 ${first.designator}${first.name ? ` (${first.name})` : ""} 换成国产现货或立创基础库替代料（可附候选 C 编号或贴入手册截图），自动核算 1.2x 耐压与分压电阻`,
+                );
+              }}
+            >
+              换国产替代
+            </button>
+            <button
+              type="button"
+              className="live-sel-btn"
+              disabled={highlighting}
+              onClick={() =>
+                void handleHighlightLiveCanvas(
+                  liveSelectedParts.map((p) => ({
+                    designator: p.designator,
+                    level: "warn" as const,
+                  })),
+                  "schematic",
+                )
+              }
+            >
+              高亮
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   return (
     <div className={`mii-app ${embedMode ? "embed-mode" : ""}`}>
       {/* 1. Left Collapsible MiiMiao Sidebar (hidden in JLCEDA ?embed=eda side panel) */}
@@ -874,21 +1012,44 @@ export function App() {
                   <div className="panel-header">
                     <h3 className="panel-title">标准 Stdio MCP Server 配置（即插即用）</h3>
                   </div>
-                  <div className="panel-body">
-                    <pre className="code-block">
-                      {JSON.stringify(
-                        {
-                          mcpServers: {
-                            "pcb-eco-agent": {
-                              command: "node",
-                              args: [boot.mcpServerPath],
+                  <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--ink-2)" }}>
+                        方式 A · Streamable HTTP MCP（推荐 · 与本地 :3180 工作台及跨端 Agent 共享）
+                      </div>
+                      <pre className="code-block">
+                        {JSON.stringify(
+                          {
+                            mcpServers: {
+                              "pcb-eco-agent-http": {
+                                url: boot.mcpHttpUrl ?? "http://localhost:3180/mcp",
+                              },
                             },
                           },
-                        },
-                        null,
-                        2,
-                      )}
-                    </pre>
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--ink-2)" }}>
+                        方式 B · Stdio MCP Server（Claude Code / Codex / Antigravity / Cursor 本地子进程）
+                      </div>
+                      <pre className="code-block">
+                        {JSON.stringify(
+                          {
+                            mcpServers: {
+                              "pcb-eco-agent": {
+                                command: "node",
+                                args: [boot.mcpServerPath],
+                              },
+                            },
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -973,6 +1134,8 @@ export function App() {
                   </div>
                 </div>
               )}
+
+              {liveSelectionStrip}
 
               <ComposerDock
                 prompt={prompt}
@@ -1176,6 +1339,7 @@ export function App() {
             </div>
 
             <div className="composer-dock">
+              {liveSelectionStrip}
               {(isLiveEmptyCanvas || contextualFollowups.length > 0) && (
                 <div className="center-col">
                   <div className="followup-row">
@@ -1204,6 +1368,8 @@ export function App() {
                   </div>
                 </div>
               )}
+              {liveSelectionStrip}
+
               <ComposerDock
                 prompt={prompt}
                 onPromptChange={setPrompt}

@@ -59,6 +59,7 @@ import {
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
   LcedaCliClient,
+  parseLiveEdaSessionId,
   readEprj3Project,
   resolveUniversalL2Input,
   verifyThreeWayConsistency,
@@ -374,6 +375,7 @@ export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
 ];
 
 function hashDirectoryDigest(dirPath: string): string {
+  if (dirPath.startsWith("live-eda://")) return "live-eda-readonly";
   if (!existsSync(dirPath)) return sha256Hex(dirPath);
   const hashes = computeDirectoryHashes(dirPath);
   const combined = Object.entries(hashes)
@@ -388,6 +390,10 @@ export interface HarnessEngineOptions {
   persistPath?: string | null;
   /** Optional custom LLM turn invoker for deterministic testing of the ReAct tool loop. */
   turnInvoker?: typeof invokeVendorTurn;
+  /** Optional custom live JLCEDA GUI inspector for deterministic testing of live-eda:// flows. */
+  inspectLiveGui?: typeof inspectLiveGuiSession;
+  /** Optional custom live JLCEDA GUI highlighter for unit tests. */
+  highlightLiveGui?: typeof highlightLiveGuiComponents;
 }
 
 export class PcbEcoHarnessEngine {
@@ -399,12 +405,16 @@ export class PcbEcoHarnessEngine {
   private smtPacks = new Map<string, SmtProductionPackResult>();
   private readonly sessionStore: JsonlSessionStore;
   private readonly turnInvoker: typeof invokeVendorTurn;
+  private readonly inspectLiveGui: typeof inspectLiveGuiSession;
+  private readonly highlightLiveGui: typeof highlightLiveGuiComponents;
 
   constructor(options: HarnessEngineOptions = {}) {
     const persistPath =
       options.persistPath === undefined ? DEFAULT_PERSIST_PATH : options.persistPath;
     this.sessionStore = new JsonlSessionStore(persistPath);
     this.turnInvoker = options.turnInvoker ?? invokeVendorTurn;
+    this.inspectLiveGui = options.inspectLiveGui ?? inspectLiveGuiSession;
+    this.highlightLiveGui = options.highlightLiveGui ?? highlightLiveGuiComponents;
     const loaded = this.loadPersistedState();
     if (!loaded || this.conversations.size === 0) {
       this.seedShowcaseConversation();
@@ -816,7 +826,7 @@ export class PcbEcoHarnessEngine {
   }> {
     const startedEpoch = Date.now();
     const target = options.target ?? "smt-costdown";
-    const snapshot = await inspectLiveGuiSession({
+    const snapshot = await this.inspectLiveGui({
       sessionId: options.sessionId,
       target,
       capturePreview: options.capturePreview !== false,
@@ -1576,13 +1586,46 @@ export class PcbEcoHarnessEngine {
         }
 
         if (tc.name === "eco_verify_three_way") {
+          const liveSessionId = parseLiveEdaSessionId(run.projectPath);
           const trace = await this.invokeTrackedTool(
             run,
             "eco_verify_three_way",
-            "核验 SCH=PCB=BOM 三端一致性",
-            run.projectPath.split("/").pop() ?? "project",
-            { projectPath: run.projectPath },
+            liveSessionId ? "核验嘉立创实时窗口 SCH=PCB=BOM 三端一致性" : "核验 SCH=PCB=BOM 三端一致性",
+            liveSessionId ? `live:${liveSessionId}` : run.projectPath.split("/").pop() ?? "project",
+            { projectPath: run.projectPath, liveSessionId },
             async () => {
+              if (liveSessionId) {
+                const snap = await this.inspectLiveGui({
+                  sessionId: liveSessionId,
+                  includePcb: true,
+                  capturePreview: false,
+                  liveDeviceLookup: false,
+                });
+                const schSet = new Set(snap.schematicPositions.map((p) => p.designator));
+                const pcbSet = new Set(snap.pcbPlacements.map((p) => p.designator));
+                const bomSet = new Set(snap.bomParts.filter((b) => b.addIntoBom !== false).map((b) => b.designator));
+                const missingInPcb = [...schSet].filter((d) => !pcbSet.has(d));
+                const missingInSch = [...pcbSet].filter((d) => !schSet.has(d));
+                const consistent = missingInPcb.length === 0 && missingInSch.length === 0;
+                const liveTw = {
+                  live: true,
+                  friendlyName: snap.friendlyName,
+                  consistent,
+                  schCount: schSet.size,
+                  pcbCount: pcbSet.size,
+                  bomCount: bomSet.size,
+                  missingInPcb,
+                  missingInSch,
+                  ratlinesCount: snap.ratlinesCount,
+                  schDrcCount: snap.schDrcCount,
+                };
+                return {
+                  ok: consistent,
+                  status: consistent ? "success" : "blocked",
+                  data: liveTw,
+                  message: `实时三端 ${snap.friendlyName}: SCH=${schSet.size} / PCB=${pcbSet.size} / BOM=${bomSet.size} · 飞线 ${snap.ratlinesCount}`,
+                };
+              }
               const tw = verifyThreeWayConsistency(run.projectPath);
               return {
                 ok: tw.consistent,
@@ -1612,7 +1655,7 @@ export class PcbEcoHarnessEngine {
             { target, capturePreview },
             async () => {
               try {
-                const snap = await inspectLiveGuiSession({ target, capturePreview });
+                const snap = await this.inspectLiveGui({ target, capturePreview });
                 latestDiag = snap.diagnostic;
                 if (snap.canvasPreview) {
                   this.registerArtifact(run, {
@@ -2491,6 +2534,18 @@ export class PcbEcoHarnessEngine {
     target: EcoVariantTarget,
     railV: number,
   ): Promise<BomDiagnosticReport> {
+    const liveSessionId = parseLiveEdaSessionId(projectPath);
+    if (liveSessionId) {
+      const snap = await this.inspectLiveGui({
+        sessionId: liveSessionId,
+        target,
+        nominalRailVoltageV: railV,
+        includePcb: true,
+        capturePreview: false,
+      });
+      return snap.diagnostic;
+    }
+
     const parsed = readEprj3Project(projectPath);
     const snap = join(dirname(parsed.projectDir), "device-snapshot.json");
     const { parts, resolverMode } = await enrichBomParts(parsed.bomParts, {
@@ -2521,8 +2576,9 @@ export class PcbEcoHarnessEngine {
         ? overrides.targetDesignator.trim().toUpperCase()
         : run.parsedIntent.targetDesignator;
 
+    const liveSessionId = parseLiveEdaSessionId(run.projectPath);
     const hasStaticSpec = Boolean(run.specPath && existsSync(run.specPath));
-    let useZeroSpec = !hasStaticSpec && existsSync(run.projectPath) && !run.projectPath.startsWith("live-eda://");
+    let useZeroSpec = !hasStaticSpec && (Boolean(liveSessionId) || existsSync(run.projectPath));
     if (hasStaticSpec && requestedCandidate) {
       const staticSpec = JSON.parse(readFileSync(run.specPath!, "utf8")) as L2CrossModelInput;
       if (staticSpec.candidateChip?.lcscId?.toUpperCase() !== requestedCandidate) {
@@ -2532,7 +2588,8 @@ export class PcbEcoHarnessEngine {
 
     if (useZeroSpec) {
       const resolvedL2 = await resolveUniversalL2Input({
-        projectPath: run.projectPath,
+        projectPath: liveSessionId ? undefined : run.projectPath,
+        liveSessionId,
         candidateLcscId: requestedCandidate || "C509397",
         targetDesignator: requestedDesignator,
         overrideVinV:
@@ -2787,6 +2844,65 @@ export class PcbEcoHarnessEngine {
                 status: "passed",
                 scope: [run.projectPath],
                 findings: ["用户选择仅保留方案，源工程 SHA-256 未发生任何改动"],
+              },
+            ],
+          },
+          ctx.startedEpoch,
+          toolsElapsedMs,
+        );
+        return;
+      }
+
+      const liveSessionId = parseLiveEdaSessionId(run.projectPath);
+      if (liveSessionId) {
+        const targetDesignators = Array.from(
+          new Set(
+            [
+              ...(ctx.diagReport?.items
+                .filter((i) => i.recommendedLcscId || i.marginViolations.length > 0)
+                .slice(0, 12)
+                .map((i) => i.designator) ?? []),
+              ...(ctx.l2Input ? [ctx.l2Input.designator, ctx.l2Input.fbTopDesignator, ctx.l2Input.fbBottomDesignator] : []),
+            ].filter(Boolean),
+          ),
+        );
+        let highlighted: string[] = [];
+        if (targetDesignators.length > 0 && this.isLcedaAvailable()) {
+          const hl = await this.highlightLiveGui({
+            sessionId: liveSessionId,
+            items: targetDesignators.map((d) => ({ designator: d, level: "warn" })),
+            canvas: "schematic",
+            zoom: true,
+          }).catch(() => null);
+          if (hl) highlighted = hl.highlightedDesignators;
+        }
+        const liveMd = [
+          `### ✅ 实时窗口只读方案与画布标红已就绪（云端/未落盘工程安全保护）`,
+          ``,
+          `- 当前绑定窗口 \`live-eda://${liveSessionId}\` 尚未对应本地 \`.eprj3\` 文件夹；为严格保护你的实时画布零破坏，本轮已完成 **BOM / L2 跨型号门禁 / 分压电阻验算**${highlighted.length > 0 ? `，并在嘉立创画布上高亮标出 **${highlighted.join(", ")}**` : ""}。`,
+          `- **如何执行事务级真实改图（含 0 mil 漂移审计 & 一键回滚）**：在嘉立创EDA顶部点击 **文件 → 另存为本地工程 (\`.eprj3\`)**，随后点击侧栏顶部 **「同步」** 即可自动关联本地副本完成写入。`,
+        ].join("\n");
+        this.completeRunWithAudit(
+          conv,
+          run,
+          liveMd,
+          {
+            contract: "HardwareAudit/v1",
+            status: "passed",
+            summaryTitle: "实时方案与画布高亮完成 · 云端原稿零写入保护",
+            boundProjectSha256: "live-eda-readonly",
+            checks: [
+              {
+                id: "live_eda_protection",
+                title: "实时窗口非破坏性协同与高亮验证",
+                status: "passed",
+                scope: [run.projectPath],
+                findings: [
+                  "已完成实时网表/BOM 诊断与公式门禁校验",
+                  highlighted.length > 0
+                    ? `已在实时画布高亮标出目标位号: ${highlighted.join(", ")}`
+                    : "未触碰用户云端/未保存工程，等待用户另存本地 .eprj3 后写入",
+                ],
               },
             ],
           },

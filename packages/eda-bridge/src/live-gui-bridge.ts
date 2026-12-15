@@ -83,6 +83,8 @@ export interface LiveGuiProjectSnapshot {
   friendlyName: string;
   teamUuid?: string;
   localProjectDir?: string;
+  activeDocType?: "schematic" | "pcb" | "other";
+  selectedDesignators?: string[];
   boards: Array<{
     name: string;
     schematic?: { uuid: string; name: string; pages: Array<{ uuid: string; name: string }> };
@@ -125,6 +127,16 @@ export interface LiveHighlightResult {
   missingDesignators: string[];
   markerCount: number;
   zoomed: boolean;
+}
+
+/**
+ * Extract the live JLCEDA session ID from a `live-eda://<sessionId>/...` URI.
+ */
+export function parseLiveEdaSessionId(projectPath?: string): string | undefined {
+  if (!projectPath || !projectPath.startsWith("live-eda://")) return undefined;
+  const rest = projectPath.slice("live-eda://".length);
+  const seg = rest.split(/[/?]/)[0]?.trim();
+  return seg || undefined;
 }
 
 /**
@@ -318,16 +330,20 @@ interface LiveInspectInvokePayload {
   schDrcCount: number | null;
   liveDevices: Record<string, DeviceSnapshotEntry>;
   canvasPreview: LiveCanvasCapture | null;
+  activeDocType: "schematic" | "pcb" | "other";
+  selectedDesignators: string[];
 }
 
 /**
  * Inspect the user's currently open JLCEDA Pro GUI window directly in read-only mode.
- * Never destroys or mutates the open project; restores original focused tab if one was focused.
+ * Never destroys or mutates the open project; restores original focused tab only if switched.
  */
 export async function inspectLiveGuiSession(options: {
   sessionId?: string;
   target?: EcoVariantTarget;
+  nominalRailVoltageV?: number;
   includePcb?: boolean;
+  activePageOnly?: boolean;
   capturePreview?: boolean;
   liveDeviceLookup?: boolean;
   client?: LcedaCliClient;
@@ -351,19 +367,61 @@ export async function inspectLiveGuiSession(options: {
     timeoutMs: 90_000,
     args: {
       includePcb: options.includePcb !== false,
+      activePageOnly: Boolean(options.activePageOnly),
       capturePreview: Boolean(options.capturePreview),
       liveDeviceLookup: options.liveDeviceLookup !== false,
     },
     code: `
-      const { includePcb, capturePreview, liveDeviceLookup } = __CLI__.args;
-      const prevDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
-      const proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+      const { includePcb, activePageOnly, capturePreview, liveDeviceLookup } = __CLI__.args;
+      let prevDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
+      let proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+      if (!proj?.uuid) {
+        for (let i = 0; i < 12; i++) {
+          await eda.dmt_Project.waitForReady(undefined, 3000).catch(() => false);
+          proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+          if (proj?.uuid) {
+            prevDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
+            break;
+          }
+          await new Promise((r) => eda.sys_Timer.setTimeoutTimer("lgb-p-" + i + "-" + Math.random(), 250, r));
+        }
+      }
       if (!proj?.uuid) {
         throw new Error("当前嘉立创EDA窗口尚未打开任何工程（getCurrentProjectInfo 返回空），请先在左侧或首页打开一个工程。");
       }
 
-      const schematics = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
-      const boardsRaw = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+      const activeDocType = prevDoc?.documentType === 1 ? "schematic" : prevDoc?.documentType === 3 ? "pcb" : "other";
+      const selectedDesignators = [];
+      try {
+        const selList =
+          prevDoc?.documentType === 1
+            ? (await eda.sch_SelectControl.getAllSelectedPrimitives().catch(() => [])) || []
+            : prevDoc?.documentType === 3
+              ? (await eda.pcb_SelectControl.getAllSelectedPrimitives().catch(() => [])) || []
+              : [];
+        const seenSel = new Set();
+        for (const item of selList) {
+          const des = String((await item?.getState_Designator?.()) ?? item?.designator ?? "").trim();
+          if (des && !seenSel.has(des)) {
+            seenSel.add(des);
+            selectedDesignators.push(des);
+          }
+        }
+      } catch {
+        // ignore selection errors
+      }
+
+      let schematics = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+      let boardsRaw = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+      if (schematics.length === 0 || boardsRaw.length === 0) {
+        for (let i = 0; i < 12; i++) {
+          await eda.dmt_Project.waitForReady(undefined, 3000).catch(() => false);
+          schematics = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+          boardsRaw = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+          if (schematics.length > 0 && boardsRaw.length > 0) break;
+          await new Promise((r) => eda.sys_Timer.setTimeoutTimer("lgb-" + i + "-" + Math.random(), 250, r));
+        }
+      }
 
       const boards = boardsRaw.map((b) => ({
         name: b.name || "Board1",
@@ -380,6 +438,23 @@ export async function inspectLiveGuiSession(options: {
       const rawComponents = [];
       let schDrcCount = null;
       let canvasPreview = null;
+      let switchedTab = false;
+      let activeDocUuid = prevDoc?.uuid || null;
+      let activeTabId = prevDoc?.tabId || null;
+
+      async function ensureTab(docUuid) {
+        if (activeDocUuid === docUuid && activeTabId) {
+          return activeTabId;
+        }
+        const tabId = await eda.dmt_EditorControl.openDocument(docUuid).catch(() => null);
+        if (tabId) {
+          activeDocUuid = docUuid;
+          activeTabId = tabId;
+          if (!prevDoc?.tabId || tabId !== prevDoc.tabId) switchedTab = true;
+          await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+        }
+        return tabId;
+      }
 
       async function blobToBase64(blob) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -395,9 +470,11 @@ export async function inspectLiveGuiSession(options: {
         for (const sch of schematics) {
           const pages = sch.page || [];
           for (const page of pages) {
-            const tabId = await eda.dmt_EditorControl.openDocument(page.uuid).catch(() => null);
+            if (activePageOnly && prevDoc?.documentType === 1 && prevDoc?.uuid && page.uuid !== prevDoc.uuid) {
+              continue;
+            }
+            const tabId = await ensureTab(page.uuid);
             if (!tabId) continue;
-            await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
 
             const comps = (await eda.sch_PrimitiveComponent.getAll("part").catch(() => [])) || [];
             for (const c of comps) {
@@ -460,12 +537,14 @@ export async function inspectLiveGuiSession(options: {
         const pcbPlacements = [];
         let ratlinesCount = 0;
 
-        if (includePcb) {
+        if (includePcb && !(activePageOnly && prevDoc?.documentType === 1)) {
           for (const b of boards) {
             if (!b.pcb?.uuid) continue;
-            const pcbTabId = await eda.dmt_EditorControl.openDocument(b.pcb.uuid).catch(() => null);
+            if (activePageOnly && prevDoc?.documentType === 3 && prevDoc?.uuid && b.pcb.uuid !== prevDoc.uuid) {
+              continue;
+            }
+            const pcbTabId = await ensureTab(b.pcb.uuid);
             if (!pcbTabId) continue;
-            await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 15000).catch(() => false);
 
             const pcbComps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
             for (const pc of pcbComps) {
@@ -545,9 +624,11 @@ export async function inspectLiveGuiSession(options: {
           schDrcCount,
           liveDevices,
           canvasPreview,
+          activeDocType,
+          selectedDesignators,
         };
       } finally {
-        if (prevDoc?.tabId) {
+        if (switchedTab && prevDoc?.tabId && activeTabId !== prevDoc.tabId) {
           await eda.dmt_EditorControl.activateDocument(prevDoc.tabId).catch(() => false);
         }
       }
@@ -590,6 +671,7 @@ export async function inspectLiveGuiSession(options: {
     projectPath: localProjectDir ?? `live-eda://${targetSession.sessionId}/${payload.friendlyName}`,
     target: options.target ?? "domestic-stock",
     resolverMode: Object.keys(payload.liveDevices).length > 0 ? "live-eda" : "offline-snapshot",
+    nominalRailVoltageV: options.nominalRailVoltageV,
   });
 
   return {
@@ -600,6 +682,8 @@ export async function inspectLiveGuiSession(options: {
     friendlyName: payload.friendlyName,
     teamUuid: payload.teamUuid,
     localProjectDir,
+    activeDocType: payload.activeDocType,
+    selectedDesignators: payload.selectedDesignators,
     boards: payload.boards,
     bomParts,
     schematicPositions,

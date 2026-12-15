@@ -18,6 +18,19 @@ declare global {
       sys_Window?: {
         open?: (url: string) => void | Promise<void>;
       };
+      dmt_SelectControl?: {
+        getCurrentDocumentInfo?: () => Promise<{
+          documentType?: number;
+          uuid?: string;
+          tabId?: string;
+        } | null>;
+      };
+      sch_SelectControl?: {
+        getAllSelectedPrimitives?: () => Promise<Array<Record<string, unknown>>>;
+      };
+      pcb_SelectControl?: {
+        getAllSelectedPrimitives?: () => Promise<Array<Record<string, unknown>>>;
+      };
     };
   }
 }

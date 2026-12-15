@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildBomPartsFromLiveComponents,
   buildIndicatorMarkerShapes,
+  parseLiveEdaSessionId,
   selectPreferredLiveSession,
   type LiveEdaSessionSummary,
 } from "./live-gui-bridge.js";
@@ -93,5 +94,14 @@ describe("live-gui-bridge helpers", () => {
     const pcbShapes = buildIndicatorMarkerShapes([{ x: 500, y: 600, level: "warn" }], "pcb");
     expect(pcbShapes).toHaveLength(1);
     expect(pcbShapes[0].r).toBe(110);
+  });
+
+  it("extracts live session IDs from live-eda:// URIs and ignores local paths", () => {
+    expect(parseLiveEdaSessionId("live-eda://a4b6d47c-80ba-4eca-a60d-c977c8992c5a/Board1")).toBe(
+      "a4b6d47c-80ba-4eca-a60d-c977c8992c5a",
+    );
+    expect(parseLiveEdaSessionId("live-eda://sess-123")).toBe("sess-123");
+    expect(parseLiveEdaSessionId("/tmp/my-project")).toBeUndefined();
+    expect(parseLiveEdaSessionId(undefined)).toBeUndefined();
   });
 });

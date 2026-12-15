@@ -147,4 +147,128 @@ describe("PcbEcoHarnessEngine lifecycle (Dual-Track: Deterministic + 10-Vendor R
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("handles unsaved live-eda:// write approvals safely without ENOENT crashes", async () => {
+    const stubInvoker = async (): Promise<UnifiedTurnResponse> => ({
+      vendor: "deepseek",
+      modelUsed: "deepseek-chat",
+      protocol: "openai-compatible",
+      assistantText: "",
+      toolCalls: [
+        {
+          id: "tc_live_l1",
+          name: "eco_apply_l1_costdown",
+          arguments: { target: "smt-costdown" },
+        },
+      ],
+      finishReason: "tool_calls",
+      usage: { promptTokens: 120, completionTokens: 30, totalTokens: 150 },
+    });
+
+    const mockLiveInspect = async () => ({
+      sessionId: "test-live-sess",
+      sessionTitle: "UnsavedBoard",
+      projectUuid: "proj-live-1",
+      projectName: "UnsavedBoard",
+      friendlyName: "UnsavedBoard",
+      boards: [],
+      bomParts: [
+        {
+          primitiveId: "p1",
+          designator: "R1",
+          name: "10kΩ",
+          footprint: "0603",
+          partClass: "Extended Part" as const,
+          discontinued: false,
+          specs: {},
+          addIntoBom: true,
+          rawProperties: {},
+        },
+      ],
+      schematicPositions: [],
+      pcbPlacements: [],
+      ratlinesCount: 0,
+      schDrcCount: 0,
+      diagnostic: {
+        projectPath: "live-eda://test-live-sess/UnsavedBoard",
+        target: "smt-costdown" as const,
+        generatedAt: new Date().toISOString(),
+        resolverMode: "live-eda" as const,
+        summary: {
+          totalBomParts: 1,
+          uniqueSkus: 1,
+          basicPartCount: 0,
+          extendedPartCount: 1,
+          unknownClassCount: 0,
+          uniqueExtendedSkus: 1,
+          l1ConvergeableParts: 1,
+          l1ConvergeableUniqueSkus: 1,
+          l2CrossModelParts: 0,
+          discontinuedParts: 0,
+          marginRiskParts: 0,
+          currentBasicRatePct: 0,
+          projectedBasicRatePct: 100,
+          estimatedFeederFeeSavedCny: 20,
+          extendedFeederFeeRateCny: 20,
+        },
+        items: [
+          {
+            designator: "R1",
+            name: "10kΩ",
+            footprint: "0603",
+            partClass: "Extended Part" as const,
+            action: "L1_BASIC_CONVERGE" as const,
+            severity: "warn" as const,
+            recommendedLcscId: "C25804",
+            recommendedName: "0603WAF1002T5E",
+            reasons: ["扩展库换基础库"],
+            marginViolations: [],
+          },
+        ],
+      },
+      inspectedAt: new Date().toISOString(),
+    });
+
+    const mockLiveHighlight = async () => ({
+      sessionId: "test-live-sess",
+      canvas: "schematic" as const,
+      pageUuid: "page-1",
+      pageName: "P1",
+      highlightedDesignators: ["R1"],
+      missingDesignators: [],
+      markerCount: 1,
+      zoomed: true,
+    });
+
+    const engine = new PcbEcoHarnessEngine({
+      persistPath: null,
+      turnInvoker: stubInvoker,
+      inspectLiveGui: mockLiveInspect,
+      highlightLiveGui: mockLiveHighlight,
+    });
+    const conv = engine.createConversation({
+      projectPath: "live-eda://test-live-sess/UnsavedBoard",
+      caseHint: "live-eda",
+    });
+
+    const { run } = await engine.submitMessage({
+      conversationId: conv.conversation_id,
+      prompt: "把扩展库阻容批量收敛到嘉立创基础库",
+      vendor: "deepseek",
+      sessionApiKey: "sk-unit-test-only",
+      executionPolicy: "plan_approval",
+    });
+
+    const paused = await waitForStatus(engine, run.run_id, ["waiting_approval"]);
+    await engine.resumeRunApproval({
+      runId: run.run_id,
+      approvalId: paused.approval!.approval_id,
+      decision: "approve_verified_artifact",
+    });
+
+    const done = await waitForStatus(engine, run.run_id, ["completed"]);
+    expect(done.auditReceipt?.boundProjectSha256).toBe("live-eda-readonly");
+    expect(done.finalAnswerMarkdown).toContain("另存为本地工程");
+    expect(done.finalAnswerMarkdown).toContain("R1");
+  });
 });

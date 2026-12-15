@@ -1,8 +1,11 @@
+import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { handleMcpHttpRequest } from "./http-transport.js";
 import { createPcbEcoMcpServer } from "./server.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -165,5 +168,43 @@ describe("pcb-eco-agent MCP Server", () => {
     expect(out.context.vrefV).toBe(0.8);
     expect(out.context.tempMaxC).toBe(125);
     expect(out.context.lcscId).toBe("C509397");
+  });
+
+  it("exposes liveSessionId/useLiveEda schemas and serves Streamable HTTP MCP over /mcp", async () => {
+    const { tools } = await client.listTools();
+    const diagTool = tools.find((t) => t.name === "eco_diagnose_eprj3");
+    expect((diagTool?.inputSchema?.properties as Record<string, unknown>)?.liveSessionId).toBeTruthy();
+    expect((diagTool?.inputSchema?.properties as Record<string, unknown>)?.useLiveEda).toBeTruthy();
+
+    const httpSrv = createServer((req, res) => {
+      void handleMcpHttpRequest(req, res);
+    });
+    await new Promise<void>((resolveReady) => {
+      httpSrv.listen(0, "127.0.0.1", () => resolveReady());
+    });
+    const addr = httpSrv.address() as { port: number };
+    const httpClient = new Client({ name: "http-mcp-test-client", version: "0.2.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${addr.port}/mcp`));
+
+    try {
+      await httpClient.connect(transport);
+      const httpTools = await httpClient.listTools();
+      expect(httpTools.tools).toHaveLength(10);
+
+      const divRes = await httpClient.callTool({
+        name: "eco_solve_feedback_divider",
+        arguments: { targetVoutV: 5.0, vrefV: 0.8, footprint: "0603", maxErrorPct: 1.0 },
+      });
+      expect(divRes.isError).not.toBe(true);
+      const sol = extractJsonBlock(
+        (divRes.content as Array<{ type: string; text: string }>)[1].text,
+      ) as { rTopLcscId: string; rBottomLcscId: string };
+      expect(sol.rTopLcscId).toBe("C23153");
+      expect(sol.rBottomLcscId).toBe("C23234");
+    } finally {
+      await httpClient.close().catch(() => null);
+      await transport.close().catch(() => null);
+      await new Promise<void>((resolveClose) => httpSrv.close(() => resolveClose()));
+    }
   });
 });

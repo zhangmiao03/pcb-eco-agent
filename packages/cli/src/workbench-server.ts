@@ -21,6 +21,7 @@ import {
   type L2CrossModelInput,
   type ReasoningEffortLevel,
 } from "@pcb-eco/core";
+import { handleMcpHttpRequest } from "@pcb-eco/mcp-server";
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
   captureLiveCanvasPreview,
@@ -441,6 +442,11 @@ export async function startWorkbenchServer(options: {
     const parsedUrl = new URL(url, `http://${host}:${port}`);
     const pathname = parsedUrl.pathname;
 
+    if (pathname === "/mcp") {
+      await handleMcpHttpRequest(req, res);
+      return;
+    }
+
     if (method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
@@ -523,6 +529,7 @@ export async function startWorkbenchServer(options: {
           edaExtensionFilename: extAsset.filename,
           edaExtensionDownloadUrl: "/api/v1/eda/extension.eext",
           mcpServerPath: join(REPO_ROOT, "packages/mcp-server/dist/index.js"),
+          mcpHttpUrl: `http://localhost:${port}/mcp`,
           frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
           vendors,
           benchmarks: loadSavedBenchmarks(),

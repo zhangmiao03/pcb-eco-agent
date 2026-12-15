@@ -29,13 +29,14 @@ import {
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
   LcedaCliClient,
+  parseLiveEdaSessionId,
   readEprj3Project,
   resolveUniversalL2Input,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 
 export const MCP_SERVER_NAME = "pcb-eco-agent";
-export const MCP_SERVER_VERSION = "0.1.0";
+export const MCP_SERVER_VERSION = "0.2.0";
 
 const TARGET_SCHEMA = z
   .enum(["smt-costdown", "domestic-stock", "wide-temp-margin"])
@@ -85,11 +86,22 @@ export function createPcbEcoMcpServer(): McpServer {
   server.registerTool(
     "eco_diagnose_eprj3",
     {
-      title: "Diagnose JLCEDA Pro (.eprj3) BOM & Supply-Chain Margins",
+      title: "Diagnose JLCEDA Pro (.eprj3 or Live GUI) BOM & Supply-Chain Margins",
       description:
-        "Inspect a JLCEDA Pro (.eprj3) project BOM, evaluate Basic Part vs Extended Part ratio, estimate JLCPCB SMT extended feeder fee savings, flag capacitor voltage / dielectric temperature margin risks, and propose safe L1 replacement candidates without modifying the project.",
+        "Inspect a JLCEDA Pro (.eprj3) project OR currently open live JLCEDA GUI window BOM, evaluate Basic Part vs Extended Part ratio, estimate JLCPCB SMT extended feeder fee savings, flag capacitor voltage / dielectric temperature margin risks, and propose safe L1 replacement candidates without modifying the project.",
       inputSchema: {
-        projectPath: z.string().min(1).describe("Absolute path to the target .eprj3 directory or manifest file"),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Absolute path to the target .eprj3 directory/manifest (or live-eda://<sessionId> URI); omit when useLiveEda=true or liveSessionId is passed"),
+        liveSessionId: z
+          .string()
+          .optional()
+          .describe("Optional alive JLCEDA Pro sessionId to inspect directly instead of an on-disk .eprj3 path"),
+        useLiveEda: z
+          .boolean()
+          .default(false)
+          .describe("If true, inspect the preferred user GUI JLCEDA window directly in read-only mode"),
         target: TARGET_SCHEMA.describe("Optimization profile: smt-costdown, domestic-stock, or wide-temp-margin"),
         live: z
           .boolean()
@@ -107,8 +119,33 @@ export function createPcbEcoMcpServer(): McpServer {
         destructiveHint: false,
       },
     },
-    async ({ projectPath, target, live, snapshotPath, nominalRailVoltageV }) => {
+    async ({ projectPath, liveSessionId, useLiveEda, target, live, snapshotPath, nominalRailVoltageV }) => {
       try {
+        const uriSessionId = parseLiveEdaSessionId(projectPath);
+        const resolvedLiveSessionId = liveSessionId?.trim() || uriSessionId;
+        if (useLiveEda || resolvedLiveSessionId) {
+          const snap = await inspectLiveGuiSession({
+            sessionId: resolvedLiveSessionId,
+            target: target as EcoVariantTarget,
+            nominalRailVoltageV,
+            includePcb: true,
+            capturePreview: false,
+          });
+          const markdown = formatDiagnosticMarkdown(snap.diagnostic);
+          return {
+            content: [
+              { type: "text", text: markdown },
+              {
+                type: "text",
+                text: `\n\`\`\`json\n${JSON.stringify({ sessionId: snap.sessionId, friendlyName: snap.friendlyName, ...snap.diagnostic }, null, 2)}\n\`\`\``,
+              },
+            ],
+          };
+        }
+
+        if (!projectPath?.trim()) {
+          throw new Error("eco_diagnose_eprj3 requires projectPath unless useLiveEda=true or liveSessionId is provided");
+        }
         const parsed = readEprj3Project(projectPath);
         const defaultSiblingSnapshot = join(dirname(parsed.projectDir), "device-snapshot.json");
         const resolvedSnapshot = snapshotPath ? resolve(snapshotPath) : defaultSiblingSnapshot;
@@ -141,9 +178,20 @@ export function createPcbEcoMcpServer(): McpServer {
     {
       title: "Verify SCH=PCB=BOM Three-Way Consistency & Locked-Zone Drift",
       description:
-        "Audit a JLCEDA Pro (.eprj3) project to verify 100% designator consistency across Schematic, PCB, and BOM. Optionally compare against a base .eprj3 project to verify 0-mil coordinate drift on locked components.",
+        "Audit a JLCEDA Pro (.eprj3) project OR live open JLCEDA Pro GUI window to verify 100% designator consistency across Schematic, PCB, and BOM. Optionally compare against a base .eprj3 project to verify 0-mil coordinate drift on locked components.",
       inputSchema: {
-        projectPath: z.string().min(1).describe("Absolute path to the .eprj3 project to verify"),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Absolute path to the .eprj3 project to verify (or live-eda://<sessionId>); omit when useLiveEda=true or liveSessionId is passed"),
+        liveSessionId: z
+          .string()
+          .optional()
+          .describe("Optional alive JLCEDA Pro sessionId for read-only live three-way consistency check"),
+        useLiveEda: z
+          .boolean()
+          .default(false)
+          .describe("If true, verify three-way consistency directly on the live open JLCEDA GUI window"),
         baseProjectPath: z
           .string()
           .optional()
@@ -158,8 +206,56 @@ export function createPcbEcoMcpServer(): McpServer {
         destructiveHint: false,
       },
     },
-    async ({ projectPath, baseProjectPath, lockedDesignators }) => {
+    async ({ projectPath, liveSessionId, useLiveEda, baseProjectPath, lockedDesignators }) => {
       try {
+        const uriSessionId = parseLiveEdaSessionId(projectPath);
+        const resolvedLiveSessionId = liveSessionId?.trim() || uriSessionId;
+        if (useLiveEda || resolvedLiveSessionId) {
+          const snap = await inspectLiveGuiSession({
+            sessionId: resolvedLiveSessionId,
+            includePcb: true,
+            capturePreview: false,
+            liveDeviceLookup: false,
+          });
+          const schSet = new Set(snap.schematicPositions.map((p) => p.designator));
+          const pcbSet = new Set(snap.pcbPlacements.map((p) => p.designator));
+          const bomSet = new Set(snap.bomParts.filter((b) => b.addIntoBom !== false).map((b) => b.designator));
+          const missingInPcb = [...schSet].filter((d) => !pcbSet.has(d));
+          const extraInPcb = [...pcbSet].filter((d) => !schSet.has(d));
+          const consistent = missingInPcb.length === 0 && extraInPcb.length === 0;
+          const livePayload = {
+            live: true,
+            sessionId: snap.sessionId,
+            friendlyName: snap.friendlyName,
+            consistent,
+            schCount: schSet.size,
+            pcbCount: pcbSet.size,
+            bomCount: bomSet.size,
+            missingInPcb,
+            extraInPcb,
+            ratlinesCount: snap.ratlinesCount,
+            schDrcCount: snap.schDrcCount,
+          };
+          const summary = [
+            `# Live Three-Way Consistency Audit (${snap.friendlyName})`,
+            `- Consistent: ${consistent ? "PASS" : "FAIL"} (SCH=${schSet.size}, PCB=${pcbSet.size}, BOM=${bomSet.size})`,
+            `- PCB Ratlines: ${snap.ratlinesCount}`,
+            missingInPcb.length > 0 ? `- Missing in PCB: ${missingInPcb.join(", ")}` : null,
+            extraInPcb.length > 0 ? `- Extra in PCB: ${extraInPcb.join(", ")}` : null,
+          ]
+            .filter(Boolean)
+            .join("\n");
+          return {
+            content: [
+              { type: "text", text: summary },
+              { type: "text", text: `\n\`\`\`json\n${JSON.stringify(livePayload, null, 2)}\n\`\`\`` },
+            ],
+          };
+        }
+
+        if (!projectPath?.trim()) {
+          throw new Error("eco_verify_three_way requires projectPath unless useLiveEda=true or liveSessionId is provided");
+        }
         const threeWay = verifyThreeWayConsistency(projectPath);
         let lockAudit = undefined;
         if (baseProjectPath) {
@@ -320,7 +416,18 @@ export function createPcbEcoMcpServer(): McpServer {
       description:
         "Plan (dryRun=true) or execute (dryRun=false) a non-Pin-to-Pin cross-model IC replacement (e.g., TI TPS54331DR 8-pin -> Silergy SY8113BADC 6-pin or SCT2430STER 9-pin). Accepts either specPath OR zero-spec candidateLcscId (auto-tracing Buck topology & divider from live schematic netlist). Enforces 1.2x Vin derating, temp ceiling, <1% Basic Part divider recalculation, local PCB fence routing, and collision rollback.",
       inputSchema: {
-        projectPath: z.string().min(1).describe("Absolute path to the source .eprj3 directory"),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Absolute path to the source .eprj3 directory (or live-eda://<sessionId>); omit when useLiveEda=true or liveSessionId is passed"),
+        liveSessionId: z
+          .string()
+          .optional()
+          .describe("Optional alive JLCEDA Pro sessionId for zero-spec live Buck topology discovery & dry-run planning"),
+        useLiveEda: z
+          .boolean()
+          .default(false)
+          .describe("If true, discover Buck netlist directly from the live JLCEDA GUI window"),
         specPath: z.string().optional().describe("Optional path to L2 eco-spec.json; omit when using candidateLcscId zero-spec mode"),
         candidateLcscId: z.string().optional().describe("Target replacement LCSC part number (e.g. C509397 or C78989) for zero-spec auto-discovery"),
         targetDesignator: z.string().optional().describe("Target regulator designator (auto-detected if omitted, e.g. U1)"),
@@ -361,6 +468,8 @@ export function createPcbEcoMcpServer(): McpServer {
     },
     async ({
       projectPath,
+      liveSessionId,
+      useLiveEda,
       specPath,
       candidateLcscId,
       targetDesignator,
@@ -376,6 +485,10 @@ export function createPcbEcoMcpServer(): McpServer {
     }) => {
       try {
         const resolvedVendor = resolveOptionalVendor(vendor);
+        const uriSessionId = parseLiveEdaSessionId(projectPath);
+        const effectiveLiveSessionId = liveSessionId?.trim() || uriSessionId;
+        const isLiveMode = Boolean(useLiveEda || effectiveLiveSessionId);
+
         let input: L2CrossModelInput;
         let lockedDesignators: string[] = [];
 
@@ -387,8 +500,13 @@ export function createPcbEcoMcpServer(): McpServer {
           input = rest;
           lockedDesignators = specLocked;
         } else if (candidateLcscId) {
+          if (!isLiveMode && !projectPath?.trim()) {
+            throw new Error("eco_plan_and_apply_l2 requires projectPath or liveSessionId / useLiveEda=true");
+          }
           const resolvedL2 = await resolveUniversalL2Input({
-            projectPath,
+            projectPath: isLiveMode ? undefined : projectPath,
+            liveSessionId: effectiveLiveSessionId,
+            useLiveEda,
             candidateLcscId,
             targetDesignator,
             overrideVinV,
@@ -408,13 +526,17 @@ export function createPcbEcoMcpServer(): McpServer {
         if (overrideVoutV !== undefined) input.circuitTargetVoutV = overrideVoutV;
         if (requiredTempMaxC !== undefined) input.requiredTempMaxC = requiredTempMaxC;
 
-        if (dryRun) {
+        if (dryRun || isLiveMode) {
           const plan = await planL2CrossModelEco(input, {
             vendor: resolvedVendor,
             model,
           });
+          const liveNote =
+            isLiveMode && !dryRun
+              ? `\n> Note: Running on unsaved/live JLCEDA session in safe non-destructive Plan mode. Export/save the project to a local .eprj3 directory and pass projectPath + outputProjectPath to execute transactional schematic/PCB writes.`
+              : "";
           const summary = [
-            `# L2 Cross-Model ECO Plan (Dry-Run)`,
+            `# L2 Cross-Model ECO Plan (${isLiveMode ? "Live Session Dry-Run" : "Dry-Run"})`,
             `- Designator: ${plan.designator} (${input.oldChip.partName} -> ${input.candidateChip.partName})`,
             `- Provider: ${plan.providerUsed} / ${plan.modelUsed}`,
             `- Verdict: ${plan.approved ? "APPROVED" : "REJECTED"}`,
@@ -424,6 +546,7 @@ export function createPcbEcoMcpServer(): McpServer {
             plan.dividerSolution
               ? `- Recalculated Divider: ${plan.fbTopDesignator}=${plan.dividerSolution.rTopOhm}Ω (${plan.dividerSolution.rTopLcscId ?? "N/A"}), ${plan.fbBottomDesignator}=${plan.dividerSolution.rBottomOhm}Ω (${plan.dividerSolution.rBottomLcscId ?? "N/A"}), Vout=${plan.dividerSolution.actualVoutV}V (${plan.dividerSolution.relativeErrorPct.toFixed(4)}%)`
               : null,
+            liveNote,
           ]
             .filter(Boolean)
             .join("\n");
@@ -433,6 +556,10 @@ export function createPcbEcoMcpServer(): McpServer {
               { type: "text", text: `\n\`\`\`json\n${JSON.stringify(plan, null, 2)}\n\`\`\`` },
             ],
           };
+        }
+
+        if (!projectPath?.trim()) {
+          throw new Error("Transactional L2 execution requires an on-disk projectPath");
         }
 
         const simulateCollisionObstacle = simulateCollision
@@ -797,7 +924,10 @@ export function createPcbEcoMcpServer(): McpServer {
       title: "Safe Hardware ECO Workflow Guide",
       description: "Standard safety-first operating procedure for running supply-chain BOM reconciliation and ECO refactoring on a JLCEDA Pro (.eprj3) project.",
       argsSchema: {
-        projectPath: z.string().describe("Absolute path to target .eprj3 directory"),
+        projectPath: z
+          .string()
+          .optional()
+          .describe("Absolute path to target .eprj3 directory (omit when targeting the live open JLCEDA GUI board)"),
         goal: z
           .string()
           .optional()
@@ -811,13 +941,14 @@ export function createPcbEcoMcpServer(): McpServer {
           content: {
             type: "text",
             text: [
-              `Run a safe, verifiable hardware supply-chain ECO workflow on JLCEDA Pro project: ${projectPath}.`,
+              `Run a safe, verifiable hardware supply-chain ECO workflow${projectPath ? ` on JLCEDA Pro project: ${projectPath}` : " on the currently open live JLCEDA Pro board"}.`,
               goal ? `Target goal: ${goal}.` : "",
-              `Follow these strict engineering gates:`,
-              `1. Call eco_diagnose_eprj3 first to audit Basic/Extended Parts and voltage/thermal derating risks.`,
-              `2. For cross-model IC replacement, call eco_plan_and_apply_l2 with dryRun=true first to verify electrical safety margins (>=1.2x Vin, temperature ceiling) and deterministic feedback divider (<1% error).`,
-              `3. Always specify outputProjectPath (or outDir) so the original .eprj3 remains untouched as a rollback baseline.`,
-              `4. After applying changes, call eco_verify_three_way with baseProjectPath to confirm SCH=PCB=BOM consistency and 0-mil locked-zone drift.`,
+              `Dual-MCP Synergy SOP (LCEDA-Pro --mcp primitives + pcb-eco-agent supply-chain & safety gates):`,
+              `1. Call eco_inspect_live_eda (for live open board) or eco_diagnose_eprj3 first to audit Basic/Extended Parts and voltage/thermal derating risks.`,
+              `2. Use eco_highlight_live_canvas to visually flag non-Basic or high-risk designators directly on the user's open canvas.`,
+              `3. For cross-model IC replacement, call eco_extract_datasheet_spec (if datasheet text/image available) + eco_plan_and_apply_l2 with dryRun=true first to verify electrical safety margins (>=1.2x Vin, temperature ceiling) and deterministic feedback divider (<1% error).`,
+              `4. Always specify outputProjectPath (or outDir) so the original .eprj3 remains untouched as a rollback baseline.`,
+              `5. After applying changes, call eco_verify_three_way with baseProjectPath to confirm SCH=PCB=BOM consistency and 0-mil locked-zone drift, and optionally eco_export_smt_pack for JLCPCB BOM/CPL/Gerber order package.`,
             ]
               .filter(Boolean)
               .join("\n"),
