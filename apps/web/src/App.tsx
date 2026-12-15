@@ -7,8 +7,6 @@ import {
   Download,
   ExternalLink,
   GitBranch,
-  Globe,
-  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
@@ -19,7 +17,6 @@ import { apiUrl, getApiBase, getInitialEmbedQuery } from "./apiBase";
 import { ArtifactDocPanel } from "./components/ArtifactDocPanel";
 import { ComposerDock } from "./components/ComposerDock";
 import { HarnessTurnCard } from "./components/HarnessTurnCard";
-import { VendorMatrixPanel } from "./components/VendorMatrixPanel";
 import type {
   ApprovalResolutionDecision,
   BomDiagnosticReport,
@@ -35,7 +32,6 @@ import type {
   VendorModelInfo,
   VendorModelListPayload,
   ViewMode,
-  WorkspaceNav,
 } from "./types";
 
 const PRIMARY_STARTER_IDS = new Set(["case-01", "case-02", "showcase-24v"]);
@@ -98,7 +94,6 @@ export function App() {
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showAllStarters, setShowAllStarters] = useState(false);
-  const [nav, setNav] = useState<WorkspaceNav>("chat");
   const [viewMode, setViewMode] = useState<ViewMode>("maker");
 
   // Active conversation state (null = Agent Home)
@@ -408,7 +403,6 @@ export function App() {
         const cData = (await cResp.json()) as { conversation: ConversationSummary };
         targetConvId = cData.conversation.conversation_id;
         setActiveConvId(targetConvId);
-        setNav("chat");
       }
 
       const mResp = await fetch(
@@ -480,7 +474,6 @@ export function App() {
     setRuns([]);
     setArtifacts([]);
     setDocOpen(false);
-    setNav("chat");
     if (boot?.starters[0]) {
       setProjectPath(boot.starters[0].projectPath);
       setSpecPath(boot.starters[0].specPath);
@@ -533,7 +526,6 @@ export function App() {
         bomPartsCount?: number;
       };
       const isEmpty = Boolean(data.isEmptyCanvas || data.bomPartsCount === 0);
-      setNav("chat");
       setActiveConvId(data.conversation.conversation_id);
       await fetchConversationDetail(
         data.conversation.conversation_id,
@@ -809,36 +801,14 @@ export function App() {
               新建 ECO 任务
             </button>
 
-            <div className="sidebar-nav">
-              <button
-                type="button"
-                className={`sidebar-nav-btn ${nav === "chat" ? "active" : ""}`}
-                onClick={() => setNav("chat")}
-              >
-                <MessageSquare size={14} />
-                对话
-              </button>
-              <button
-                type="button"
-                className={`sidebar-nav-btn ${nav === "ecosystem" ? "active" : ""}`}
-                onClick={() => setNav("ecosystem")}
-              >
-                <Globe size={14} />
-                评测与 Skill
-              </button>
-            </div>
-
             <div className="task-section-label">任务会话 ({boot?.conversations.length ?? 0})</div>
             <div className="task-list">
               {(boot?.conversations ?? []).map((c) => (
                 <button
                   key={c.conversation_id}
                   type="button"
-                  className={`task-row ${
-                    nav === "chat" && activeConvId === c.conversation_id ? "active" : ""
-                  }`}
+                  className={`task-row ${activeConvId === c.conversation_id ? "active" : ""}`}
                   onClick={() => {
-                    setNav("chat");
                     setActiveConvId(c.conversation_id);
                     void fetchConversationDetail(c.conversation_id, true);
                   }}
@@ -886,22 +856,6 @@ export function App() {
               title="新建 ECO 任务"
             >
               <Plus size={17} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setNav("chat")}
-              title="对话任务"
-            >
-              <MessageSquare size={17} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setNav("ecosystem")}
-              title="10 家模型评测与 Skill"
-            >
-              <Globe size={17} />
             </button>
           </div>
         )}
@@ -991,55 +945,7 @@ export function App() {
             </div>
           </header>
         )}
-        {nav === "ecosystem" && boot ? (
-          <>
-            <header className="surface-header">
-              <div className="surface-header-title">
-                全球 10 家模型厂商 eco-bench 矩阵 & Agent Skill 接入
-              </div>
-            </header>
-            <div className="surface-scroll">
-              <div className="center-col" style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 18 }}>
-                <VendorMatrixPanel vendors={boot.vendors} benchmarks={boot.benchmarks} />
-                <div className="panel">
-                  <div className="panel-header">
-                    <h3 className="panel-title">Agent Skill + CLI 接入（让其他 AI 学会调用 PCB ECO Agent）</h3>
-                  </div>
-                  <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                    <div>
-                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--ink-2)" }}>
-                        1. 一行安装 Skill（Claude Code / Codex / Antigravity / Cursor）
-                      </div>
-                      <pre className="code-block">
-                        {`mkdir -p ~/.agents/skills && ln -sfn "${boot.skillPath ?? `${boot.workspace.repoRoot}/skills/pcb-eco-agent`}" ~/.agents/skills/pcb-eco-agent`}
-                      </pre>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--ink-2)" }}>
-                        2. 外部 AI 操控嘉立创时的核心 CLI 命令
-                      </div>
-                      <pre className="code-block">
-                        {[
-                          `# 实时视察当前嘉立创窗口（含选中器件与飞线）`,
-                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" live --inspect --json`,
-                          ``,
-                          `# BOM 基础库诊断 / 三端一致性核对`,
-                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" diagnose --live --target smt-costdown`,
-                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" verify --live --json`,
-                          ``,
-                          `# 确定性基础库分压重算 / 零 Spec L2 替料推演 / 一键 SMT 投产下单包`,
-                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" divider --vout 3.3 --vref 0.6 --json`,
-                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" eco-l2 --live --candidate C509397 --dry-run`,
-                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" export-smt --project <eprj3-dir> --out-dir ./smt-pack`,
-                        ].join("\n")}
-                      </pre>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : activeConvId === null ? (
+        {activeConvId === null ? (
           /* Agent Home Surface */
           <div className="surface-scroll">
             <div className="home-hero">
@@ -1369,7 +1275,7 @@ export function App() {
       </main>
 
       {/* 3. Right Resizable MiiMiao DocPanel Artifact Inspector */}
-      {nav === "chat" && activeConvId !== null && (
+      {activeConvId !== null && (
         <ArtifactDocPanel
           open={docOpen}
           artifacts={artifacts}

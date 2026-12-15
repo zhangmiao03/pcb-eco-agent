@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Eye,
   FolderOpen,
+  Image as ImageIcon,
   Link2,
   Plus,
   RefreshCw,
@@ -560,41 +561,23 @@ export function ComposerDock({
       >
         <div className="input-card">
           {datasheetImage && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                padding: "6px 10px",
-                margin: "0 0 8px",
-                borderRadius: 8,
-                background: "#f8fafc",
-                border: "1px solid #cbd5e1",
-                fontSize: 12,
-              }}
-            >
-              <img
-                src={datasheetImage.dataUrl}
-                alt={datasheetImage.label}
-                style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 4 }}
-              />
-              <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                已附器件规格书截图：<strong>{datasheetImage.label}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => onDatasheetImageChange?.(null)}
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  cursor: "pointer",
-                  padding: 2,
-                  color: "var(--ink-3)",
-                }}
-                aria-label="移除规格书截图"
-              >
-                <X size={14} />
-              </button>
+            <div className="attach-pill-row">
+              <div className="attach-pill">
+                <button
+                  type="button"
+                  className="attach-pill-icon-btn"
+                  onClick={() => onDatasheetImageChange?.(null)}
+                  aria-label="移除规格书截图"
+                  title="点击移除截图"
+                >
+                  <ImageIcon size={13} className="attach-pill-img-icon" />
+                  <X size={13} className="attach-pill-x-icon" />
+                </button>
+                <span className="attach-pill-name">{datasheetImage.label}</span>
+                <div className={`attach-hover-preview ${popoverPlacement === "up" ? "up" : ""}`}>
+                  <img src={datasheetImage.dataUrl} alt={datasheetImage.label} />
+                </div>
+              </div>
             </div>
           )}
 
