@@ -19,11 +19,20 @@
         background: #ffffff;
         color: #18181b;
       }
+      #root {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
       iframe {
+        position: fixed;
+        inset: 0;
         width: 100%;
         height: 100%;
         border: 0;
         display: block;
+        background: #ffffff;
       }
       .setup-wrap {
         padding: 20px;
@@ -63,6 +72,11 @@
         border-radius: 4px;
         font-size: 12px;
       }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
       button {
         border: 0;
         border-radius: 8px;
@@ -76,20 +90,63 @@
       button:hover {
         background: #27272a;
       }
+      button.secondary {
+        background: #f4f4f5;
+        color: #18181b;
+        border: 1px solid #d4d4d8;
+      }
+      button.secondary:hover {
+        background: #e4e4e7;
+      }
+      .loading-overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: #ffffff;
+        z-index: 2;
+        padding: 20px;
+        text-align: center;
+      }
+      .fallback-bar {
+        position: fixed;
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        z-index: 3;
+        background: rgba(255, 255, 255, 0.96);
+        border: 1px solid #d4d4d8;
+        border-radius: 10px;
+        padding: 10px 12px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+        font-size: 12px;
+        color: #3f3f46;
+      }
+      .hidden {
+        display: none !important;
+      }
     </style>
   </head>
   <body>
     <div id="root" class="setup-wrap">
       <div class="card">
         <div class="title">正在连接 PCB ECO Agent 本地工作台...</div>
-        <div class="sub">检测 <code>http://127.0.0.1:3180/api/health</code></div>
+        <div class="sub">检测 <code>http://localhost:3180/api/health</code></div>
       </div>
     </div>
 
     <script>
       (function () {
         var root = document.getElementById("root");
-        var BASE_URL = "http://127.0.0.1:3180";
+        var BASE_URL = "http://localhost:3180";
 
         function buildEmbedUrl() {
           var url = BASE_URL + "/?embed=eda&autoAttach=1";
@@ -111,40 +168,124 @@
           return url;
         }
 
+        function openInBrowser(targetUrl) {
+          try {
+            if (
+              typeof eda !== "undefined" &&
+              eda &&
+              eda.sys_Window &&
+              typeof eda.sys_Window.open === "function"
+            ) {
+              eda.sys_Window.open(targetUrl);
+              return;
+            }
+          } catch (e) {}
+          try {
+            window.open(targetUrl, "_blank");
+          } catch (e) {}
+        }
+
         function renderOffline(reason) {
           root.className = "setup-wrap";
           root.innerHTML =
             '<div class="card">' +
             '<h3 class="title">未连接到本地 PCB ECO Agent 服务</h3>' +
             '<p class="sub">' +
-            (reason || "无法访问 http://127.0.0.1:3180") +
+            (reason || "无法访问 http://localhost:3180") +
             "</p>" +
             "<ol>" +
-            "<li>在嘉立创EDA「高级 (A) → 扩展管理器...」中启用本扩展的 <strong>允许外部交互</strong> 权限</li>" +
+            "<li>在嘉立创EDA「高级 (A) → 扩展管理器... → 配置」中勾选本扩展的 <strong>允许外部交互</strong> 与 <strong>显示在顶部菜单</strong></li>" +
             "<li>在项目根目录终端运行 <code>pnpm workbench</code> 启动本地 <code>:3180</code> Harness 服务</li>" +
             "</ol>" +
+            '<div class="btn-row">' +
             '<button id="retryBtn" type="button">重新检测连接</button>' +
+            '<button id="openBrowserBtn" class="secondary" type="button">在系统浏览器打开</button>' +
+            "</div>" +
             "</div>";
           var btn = document.getElementById("retryBtn");
           if (btn) btn.addEventListener("click", checkAndMount);
+          var browserBtn = document.getElementById("openBrowserBtn");
+          if (browserBtn) {
+            browserBtn.addEventListener("click", function () {
+              openInBrowser(BASE_URL + "/?embed=eda&autoAttach=1");
+            });
+          }
         }
 
         function checkAndMount() {
           var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-          var timer = controller ? setTimeout(function () { controller.abort(); }, 2500) : null;
+          var timer = controller ? setTimeout(function () { controller.abort(); }, 3000) : null;
 
           fetch(BASE_URL + "/api/health", controller ? { signal: controller.signal } : {})
             .then(function (resp) {
-              if (timer) clearTimeout(timer);
               if (!resp.ok) throw new Error("HTTP " + resp.status);
+              return resp.json();
+            })
+            .then(function (data) {
+              if (timer) clearTimeout(timer);
+              if (!data || data.ok !== true || data.service !== "pcb-eco-agent") {
+                throw new Error(
+                  "检测到响应异常（可能被非本地服务拦截，请确认插件允许外部交互且本地 :3180 服务为最新版）",
+                );
+              }
+
+              var embedUrl = buildEmbedUrl();
               root.className = "";
-              root.style.width = "100%";
-              root.style.height = "100%";
               root.innerHTML = "";
+
+              var overlay = document.createElement("div");
+              overlay.className = "loading-overlay";
+              overlay.innerHTML =
+                '<div class="title" style="font-size:15px">正在加载 PCB ECO Agent 侧栏...</div>' +
+                '<div class="sub" style="margin:0">直连本地 <code>' +
+                BASE_URL +
+                "</code></div>";
+
+              var fallbackBar = document.createElement("div");
+              fallbackBar.className = "fallback-bar hidden";
+              fallbackBar.innerHTML =
+                "<span>若侧栏仍未显示内容，可点击右侧重试或在浏览器打开</span>" +
+                '<div class="btn-row">' +
+                '<button id="reloadFrameBtn" class="secondary" type="button">重新加载</button>' +
+                '<button id="fallbackOpenBtn" type="button">在系统浏览器打开</button>' +
+                "</div>";
+
               var frame = document.createElement("iframe");
-              frame.src = buildEmbedUrl();
+              frame.src = embedUrl;
               frame.setAttribute("allow", "clipboard-write");
+
+              var loaded = false;
+              var slowTimer = setTimeout(function () {
+                if (!loaded) {
+                  overlay.classList.add("hidden");
+                  fallbackBar.classList.remove("hidden");
+                }
+              }, 6000);
+
+              frame.addEventListener("load", function () {
+                loaded = true;
+                clearTimeout(slowTimer);
+                overlay.classList.add("hidden");
+              });
+
+              frame.addEventListener("error", function () {
+                clearTimeout(slowTimer);
+                overlay.classList.add("hidden");
+                fallbackBar.classList.remove("hidden");
+              });
+
               root.appendChild(frame);
+              root.appendChild(overlay);
+              root.appendChild(fallbackBar);
+
+              var reloadBtn = document.getElementById("reloadFrameBtn");
+              if (reloadBtn) reloadBtn.addEventListener("click", checkAndMount);
+              var fallbackOpenBtn = document.getElementById("fallbackOpenBtn");
+              if (fallbackOpenBtn) {
+                fallbackOpenBtn.addEventListener("click", function () {
+                  openInBrowser(embedUrl);
+                });
+              }
             })
             .catch(function (err) {
               if (timer) clearTimeout(timer);

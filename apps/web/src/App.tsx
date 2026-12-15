@@ -905,7 +905,7 @@ export function App() {
                     {boot?.edaExtensionAvailable && boot.edaExtensionDownloadUrl && (
                       <a
                         href={boot.edaExtensionDownloadUrl}
-                        download="pcb-eco-agent_v0.1.0.eext"
+                        download={boot.edaExtensionFilename ?? "pcb-eco-agent_v0.1.1.eext"}
                         className="plan-btn"
                         style={{
                           textDecoration: "none",

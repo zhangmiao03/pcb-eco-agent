@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -49,15 +49,49 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+const EMBED_SECURITY_HEADERS: Record<string, string> = {
+  "Cross-Origin-Resource-Policy": "cross-origin",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+};
+
+function resolveEdaExtensionAsset(): { path: string; filename: string; exists: boolean } {
+  let filename = "pcb-eco-agent_v0.1.1.eext";
+  try {
+    const manifestPath = join(REPO_ROOT, "packages", "eda-extension", "extension.json");
+    if (existsSync(manifestPath)) {
+      const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        name?: string;
+        version?: string;
+      };
+      if (parsed.name && parsed.version) {
+        filename = `${parsed.name}_v${parsed.version}.eext`;
+      }
+    }
+  } catch {
+    // fallback to default filename
+  }
+  const resolvedPath = join(REPO_ROOT, "packages", "eda-extension", "build", "dist", filename);
+  if (existsSync(resolvedPath)) {
+    return { path: resolvedPath, filename, exists: true };
+  }
+  const legacyFilename = "pcb-eco-agent_v0.1.0.eext";
+  const legacyPath = join(REPO_ROOT, "packages", "eda-extension", "build", "dist", legacyFilename);
+  if (existsSync(legacyPath)) {
+    return { path: legacyPath, filename: legacyFilename, exists: true };
+  }
+  return { path: resolvedPath, filename, exists: false };
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown, headOnly = false): void {
   const body = JSON.stringify(payload, null, 2);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, x-api-key",
+    ...EMBED_SECURITY_HEADERS,
   });
-  res.end(body);
+  res.end(headOnly ? undefined : body);
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -369,7 +403,12 @@ async function buildOverviewPayload() {
   };
 }
 
-function serveStatic(reqUrl: string, res: ServerResponse, webDistDir: string): boolean {
+function serveStatic(
+  reqUrl: string,
+  res: ServerResponse,
+  webDistDir: string,
+  headOnly = false,
+): boolean {
   if (!existsSync(webDistDir)) return false;
   const cleanPath = reqUrl.split("?")[0];
   let targetFile = join(webDistDir, cleanPath === "/" ? "index.html" : cleanPath);
@@ -380,8 +419,9 @@ function serveStatic(reqUrl: string, res: ServerResponse, webDistDir: string): b
   const ext = extname(targetFile);
   res.writeHead(200, {
     "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+    ...EMBED_SECURITY_HEADERS,
   });
-  res.end(readFileSync(targetFile));
+  res.end(headOnly ? undefined : readFileSync(targetFile));
   return true;
 }
 
@@ -394,7 +434,7 @@ export async function startWorkbenchServer(options: {
   const webDistDir = join(REPO_ROOT, "apps", "web", "dist");
   const harness = new PcbEcoHarnessEngine();
 
-  const server = createServer(async (req, res) => {
+  const requestHandler = async (req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? "GET";
     const url = req.url ?? "/";
     const parsedUrl = new URL(url, `http://${host}:${port}`);
@@ -405,14 +445,24 @@ export async function startWorkbenchServer(options: {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, x-api-key",
+        ...EMBED_SECURITY_HEADERS,
       });
       res.end();
       return;
     }
 
     try {
-      if (method === "GET" && pathname === "/api/health") {
-        sendJson(res, 200, { ok: true, lcedaProAvailable: existsSync(DEFAULT_LCEDA_BIN) });
+      if ((method === "GET" || method === "HEAD") && pathname === "/api/health") {
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            service: "pcb-eco-agent",
+            lcedaProAvailable: existsSync(DEFAULT_LCEDA_BIN),
+          },
+          method === "HEAD",
+        );
         return;
       }
 
@@ -426,10 +476,7 @@ export async function startWorkbenchServer(options: {
           apiKeyConfigured: Boolean(process.env[v.envApiKey]),
           curatedModels: CURATED_VENDOR_MODELS[v.id] ?? [],
         }));
-        const eextPath = join(
-          REPO_ROOT,
-          "packages/eda-extension/build/dist/pcb-eco-agent_v0.1.0.eext",
-        );
+        const extAsset = resolveEdaExtensionAsset();
         sendJson(res, 200, {
           workspace: {
             id: "ws_pcb_eco_local",
@@ -438,7 +485,8 @@ export async function startWorkbenchServer(options: {
           },
           lcedaProAvailable: harness.isLcedaAvailable(),
           lcedaProPath: DEFAULT_LCEDA_BIN,
-          edaExtensionAvailable: existsSync(eextPath),
+          edaExtensionAvailable: extAsset.exists,
+          edaExtensionFilename: extAsset.filename,
           edaExtensionDownloadUrl: "/api/v1/eda/extension.eext",
           mcpServerPath: join(REPO_ROOT, "packages/mcp-server/dist/index.js"),
           frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
@@ -639,6 +687,7 @@ export async function startWorkbenchServer(options: {
           "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive",
           "Access-Control-Allow-Origin": "*",
+          ...EMBED_SECURITY_HEADERS,
         });
 
         const sendSse = (evt: unknown, seq: number) => {
@@ -732,26 +781,29 @@ export async function startWorkbenchServer(options: {
       }
 
       // Live JLCEDA Pro GUI Sessions & Attach / Highlight / Visual Audit (P0-1 + P0-2)
-      if (method === "GET" && pathname === "/api/v1/eda/extension.eext") {
-        const eextPath = join(
-          REPO_ROOT,
-          "packages/eda-extension/build/dist/pcb-eco-agent_v0.1.0.eext",
-        );
-        if (!existsSync(eextPath)) {
-          sendJson(res, 404, {
-            error:
-              "Extension package not built yet; run pnpm --filter @pcb-eco/eda-extension build",
-          });
+      if ((method === "GET" || method === "HEAD") && pathname === "/api/v1/eda/extension.eext") {
+        const extAsset = resolveEdaExtensionAsset();
+        if (!extAsset.exists) {
+          sendJson(
+            res,
+            404,
+            {
+              error:
+                "Extension package not built yet; run pnpm --filter @pcb-eco/eda-extension build",
+            },
+            method === "HEAD",
+          );
           return;
         }
-        const buf = readFileSync(eextPath);
+        const buf = readFileSync(extAsset.path);
         res.writeHead(200, {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(buf.length),
-          "Content-Disposition": 'attachment; filename="pcb-eco-agent_v0.1.0.eext"',
+          "Content-Disposition": `attachment; filename="${extAsset.filename}"`,
           "Access-Control-Allow-Origin": "*",
+          ...EMBED_SECURITY_HEADERS,
         });
-        res.end(buf);
+        res.end(method === "HEAD" ? undefined : buf);
         return;
       }
 
@@ -892,6 +944,7 @@ export async function startWorkbenchServer(options: {
           "Content-Length": String(buf.length),
           "Content-Disposition": `attachment; filename="${fileMeta.filename}"`,
           "Access-Control-Allow-Origin": "*",
+          ...EMBED_SECURITY_HEADERS,
         });
         res.end(buf);
         return;
@@ -1041,7 +1094,7 @@ export async function startWorkbenchServer(options: {
         return;
       }
 
-      if (method === "GET" && serveStatic(url, res, webDistDir)) {
+      if ((method === "GET" || method === "HEAD") && serveStatic(url, res, webDistDir, method === "HEAD")) {
         return;
       }
 
@@ -1054,20 +1107,47 @@ export async function startWorkbenchServer(options: {
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  });
+  };
 
+  const server = createServer(requestHandler);
   await new Promise<void>((resolveReady) => {
     server.listen(port, host, () => resolveReady());
   });
 
-  console.log(`PCB ECO Agent Workbench API + UI listening at http://${host}:${port}`);
+  // Ensure http://localhost:<port> resolves cleanly even if a client prefers IPv6 ::1
+  let ipv6Server: Server | null = null;
+  if (host === "127.0.0.1" && port > 0) {
+    ipv6Server = await new Promise<Server | null>((resolveV6) => {
+      const candidate = createServer(requestHandler);
+      const onErr = () => {
+        resolveV6(null);
+      };
+      candidate.once("error", onErr);
+      candidate.listen(port, "::1", () => {
+        candidate.off("error", onErr);
+        resolveV6(candidate);
+      });
+    });
+  }
+
+  console.log(
+    `PCB ECO Agent Workbench API + UI listening at http://localhost:${port} (and http://${host}:${port})`,
+  );
   return {
     port,
     host,
     harness,
-    close: () =>
-      new Promise<void>((resolveClose, rejectClose) => {
-        server.close((err) => (err ? rejectClose(err) : resolveClose()));
-      }),
+    close: async () => {
+      const servers: Server[] = [server];
+      if (ipv6Server) servers.push(ipv6Server);
+      await Promise.all(
+        servers.map(
+          (srv) =>
+            new Promise<void>((resolveClose, rejectClose) => {
+              srv.close((err) => (err ? rejectClose(err) : resolveClose()));
+            }),
+        ),
+      );
+    },
   };
 }

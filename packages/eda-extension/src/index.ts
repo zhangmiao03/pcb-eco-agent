@@ -114,12 +114,12 @@ export async function clearEcoMarkers(): Promise<void> {
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.0（嘉立创EDA AI 生态热身赛）",
+      "PCB ECO Agent v0.1.1（嘉立创EDA AI 生态热身赛）",
       "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
       "",
       "使用前提：",
-      "1. 在终端运行：pnpm workbench（监听 http://127.0.0.1:3180）",
-      "2. 在「高级 (A) → 扩展管理器...」中勾选本插件的「允许外部交互」与「显示在顶部菜单」",
+      "1. 在终端运行：pnpm workbench（监听 http://localhost:3180）",
+      "2. 在「高级 (A) → 扩展管理器... → 配置」中勾选本插件的「允许外部交互」与「显示在顶部菜单」",
     ].join("\n"),
     "关于 PCB ECO Agent",
   );

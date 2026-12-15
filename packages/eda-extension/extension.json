@@ -3,7 +3,7 @@
   "uuid": "9cb8e2514bc74a09a6444a4b3618c201",
   "displayName": "PCB ECO Agent · 供应链齐套与改图助手",
   "description": "面向嘉立创EDA专业版的供应链基础库降本、缺货芯片非P2P跨型号重构与一键投产下单 Agent 侧栏助手",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "zhangmiao03",
   "engines": {
     "eda": ">=2.2.0"
@@ -46,6 +46,34 @@
           },
           {
             "id": "pcbEcoAbout_home",
+            "title": "关于 PCB ECO Agent",
+            "registerFn": "aboutPcbEcoAgent"
+          }
+        ]
+      }
+    ],
+    "blank": [
+      {
+        "id": "pcbEcoAgentMenu_blank",
+        "title": "PCB ECO Agent",
+        "menuItems": [
+          {
+            "id": "pcbEcoOpen_blank",
+            "title": "打开 AI 侧栏工作台",
+            "registerFn": "openAgentPanel"
+          },
+          {
+            "id": "pcbEcoInspect_blank",
+            "title": "直连诊断当前打开窗口",
+            "registerFn": "inspectSelectedOnCanvas"
+          },
+          {
+            "id": "pcbEcoClear_blank",
+            "title": "清除画布高亮标记",
+            "registerFn": "clearEcoMarkers"
+          },
+          {
+            "id": "pcbEcoAbout_blank",
             "title": "关于 PCB ECO Agent",
             "registerFn": "aboutPcbEcoAgent"
           }
