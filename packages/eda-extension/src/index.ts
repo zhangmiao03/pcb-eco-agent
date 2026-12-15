@@ -15,6 +15,18 @@ declare const eda: {
         maximizeButton?: boolean;
         grayscaleMask?: boolean;
         minimizeStyle?: "collapsed" | "constricted";
+        x?: number;
+        y?: number;
+      },
+    ) => Promise<boolean>;
+    modifyIFrame?: (
+      id: string,
+      props: {
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+        title?: string;
       },
     ) => Promise<boolean>;
     closeIFrame?: (id?: string) => Promise<boolean>;
@@ -71,13 +83,19 @@ function saveSelectedDesignators(designators: string[]): void {
 }
 
 async function openPanelDialog(): Promise<void> {
-  await eda.sys_IFrame?.openIFrame?.(PANEL_HTML, 430, 740, PANEL_ID, {
+  await eda.sys_IFrame?.openIFrame?.(PANEL_HTML, 410, 680, PANEL_ID, {
     title: "PCB ECO Agent · 供应链齐套与改图助手",
     minimizeButton: true,
     maximizeButton: true,
     minimizeStyle: "constricted",
     grayscaleMask: false,
   });
+  await eda.sys_IFrame
+    ?.modifyIFrame?.(PANEL_ID, {
+      x: 99999,
+      y: 64,
+    })
+    .catch(() => false);
 }
 
 export function activate(_status?: string, _arg?: string): void {
@@ -114,7 +132,7 @@ export async function clearEcoMarkers(): Promise<void> {
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.1（嘉立创EDA AI 生态热身赛）",
+      "PCB ECO Agent v0.1.2（嘉立创EDA AI 生态热身赛）",
       "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
       "",
       "使用前提：",

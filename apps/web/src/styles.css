@@ -1436,3 +1436,22 @@ td {
   width: 100% !important;
   z-index: 30;
 }
+
+.mii-app.embed-mode {
+  contain: layout paint style;
+}
+
+.mii-app.embed-mode .surface-scroll {
+  contain: layout paint style;
+}
+
+.mii-app.embed-mode .input-card,
+.mii-app.embed-mode .starter-card,
+.mii-app.embed-mode .turn-card,
+.mii-app.embed-mode .popover-card,
+.mii-app.embed-mode .c-chip,
+.mii-app.embed-mode .plan-btn,
+.mii-app.embed-mode button {
+  box-shadow: none !important;
+  transition: none !important;
+}

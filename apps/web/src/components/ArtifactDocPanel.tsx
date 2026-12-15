@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { apiUrl } from "../apiBase";
 import {
   ArrowLeft,
   Calculator,
@@ -855,7 +856,7 @@ export function ArtifactDocPanel({
                 {smtPayload.files.map((f) => (
                   <a
                     key={f.filename}
-                    href={f.downloadUrl}
+                    href={apiUrl(f.downloadUrl)}
                     download={f.filename}
                     className="task-row"
                     style={{

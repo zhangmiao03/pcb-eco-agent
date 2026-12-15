@@ -35,6 +35,10 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
     expect(entries).toContain("images/logo.png");
     expect(entries.some((e) => e.startsWith("src/"))).toBe(false);
     expect(entries).not.toContain("package.json");
+
+    const iframeHtml = readFileSync(join(PKG_ROOT, "iframe", "index.html"), "utf8");
+    expect(iframeHtml).toContain("/api/v1/embed-assets");
+    expect(iframeHtml).not.toContain('createElement("iframe")');
   });
 
   it("exposes all registerFn handlers via edaEsbuildExportName and drives SYS_IFrame + SelectControl", async () => {

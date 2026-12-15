@@ -55,7 +55,7 @@ const EMBED_SECURITY_HEADERS: Record<string, string> = {
 };
 
 function resolveEdaExtensionAsset(): { path: string; filename: string; exists: boolean } {
-  let filename = "pcb-eco-agent_v0.1.1.eext";
+  let filename = "pcb-eco-agent_v0.1.2.eext";
   try {
     const manifestPath = join(REPO_ROOT, "packages", "eda-extension", "extension.json");
     if (existsSync(manifestPath)) {
@@ -419,6 +419,7 @@ function serveStatic(
   const ext = extname(targetFile);
   res.writeHead(200, {
     "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+    "Access-Control-Allow-Origin": "*",
     ...EMBED_SECURITY_HEADERS,
   });
   res.end(headOnly ? undefined : readFileSync(targetFile));
@@ -463,6 +464,39 @@ export async function startWorkbenchServer(options: {
           },
           method === "HEAD",
         );
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/embed-assets") {
+        const indexPath = join(webDistDir, "index.html");
+        if (!existsSync(indexPath)) {
+          sendJson(res, 503, {
+            error: "Web workbench assets not built yet; run pnpm --filter @pcb-eco/web build",
+          });
+          return;
+        }
+        const html = readFileSync(indexPath, "utf8");
+        const css = Array.from(
+          html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["'](\/assets\/[^"']+)["'][^>]*>/gi),
+          (m) => m[1],
+        );
+        const js = Array.from(
+          html.matchAll(/<script\b[^>]*type=["']module["'][^>]*src=["'](\/assets\/[^"']+)["'][^>]*>/gi),
+          (m) => m[1],
+        );
+        if (js.length === 0) {
+          sendJson(res, 503, {
+            error: "No module script found in apps/web/dist/index.html; run pnpm --filter @pcb-eco/web build",
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          service: "pcb-eco-agent",
+          lcedaProAvailable: existsSync(DEFAULT_LCEDA_BIN),
+          css,
+          js,
+        });
         return;
       }
 

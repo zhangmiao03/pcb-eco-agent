@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Cpu,
   Download,
+  ExternalLink,
   GitBranch,
   Globe,
   Link2,
@@ -15,6 +16,7 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
+import { apiUrl, getApiBase, getInitialEmbedQuery } from "./apiBase";
 import { ArtifactDocPanel } from "./components/ArtifactDocPanel";
 import { ComposerDock } from "./components/ComposerDock";
 import { HarnessTurnCard } from "./components/HarnessTurnCard";
@@ -84,14 +86,11 @@ function computeContextualFollowups(
 }
 
 export function App() {
-  const initialQuery = useMemo(() => {
-    const sp = new URLSearchParams(window.location.search);
-    return {
-      embedMode: sp.get("embed") === "eda",
-      autoAttach: sp.get("autoAttach") === "1",
-      selected: (sp.get("selected") ?? "").trim(),
-    };
-  }, []);
+  const initialQuery = useMemo(() => getInitialEmbedQuery(), []);
+  const [dockSide, setDockSide] = useState<"right" | "left">("right");
+  const canModifyHostIFrame =
+    typeof window !== "undefined" &&
+    typeof window.eda?.sys_IFrame?.modifyIFrame === "function";
 
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -140,7 +139,7 @@ export function App() {
   const autoAttachedRef = useRef(false);
 
   const fetchBootstrap = useCallback(async () => {
-    const resp = await fetch("/api/v1/bootstrap");
+    const resp = await fetch(apiUrl("/api/v1/bootstrap"));
     if (!resp.ok) return;
     const data = (await resp.json()) as BootstrapPayload;
     setBoot(data);
@@ -155,7 +154,7 @@ export function App() {
 
   const fetchConversationDetail = useCallback(
     async (convId: string, autoOpenDoc = false) => {
-      const resp = await fetch(`/api/v1/conversations/${encodeURIComponent(convId)}`);
+      const resp = await fetch(apiUrl(`/api/v1/conversations/${encodeURIComponent(convId)}`));
       if (!resp.ok) return;
       const data = (await resp.json()) as {
         conversation: ConversationSummary;
@@ -184,7 +183,7 @@ export function App() {
 
   const fetchLiveEdaSessions = useCallback(async () => {
     try {
-      const resp = await fetch("/api/v1/eda/sessions");
+      const resp = await fetch(apiUrl("/api/v1/eda/sessions"));
       if (!resp.ok) return;
       const data = (await resp.json()) as LiveEdaConnectionStatus;
       setLiveEdaStatus(data);
@@ -203,9 +202,12 @@ export function App() {
           : "";
         const headers: Record<string, string> = {};
         if (apiKeyOverride?.trim()) headers["x-api-key"] = apiKeyOverride.trim();
-        const resp = await fetch(`/api/v1/vendors/${encodeURIComponent(vendorId)}/models${query}`, {
-          headers,
-        });
+        const resp = await fetch(
+          apiUrl(`/api/v1/vendors/${encodeURIComponent(vendorId)}/models${query}`),
+          {
+            headers,
+          },
+        );
         if (!resp.ok) return;
         const data = (await resp.json()) as VendorModelListPayload;
         setVendorModelsMap((prev) => ({
@@ -236,7 +238,7 @@ export function App() {
   const attachRunStream = useCallback(
     (convId: string, runId: string) => {
       sseRef.current?.close();
-      const es = new EventSource(`/api/v1/runs/${encodeURIComponent(runId)}/events?after=0`);
+      const es = new EventSource(apiUrl(`/api/v1/runs/${encodeURIComponent(runId)}/events?after=0`));
       sseRef.current = es;
 
       es.onmessage = (ev) => {
@@ -319,7 +321,7 @@ export function App() {
       const targetHint = override?.caseHint ?? caseHint;
 
       if (!targetConvId) {
-        const cResp = await fetch("/api/v1/conversations", {
+        const cResp = await fetch(apiUrl("/api/v1/conversations"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -335,7 +337,7 @@ export function App() {
       }
 
       const mResp = await fetch(
-        `/api/v1/conversations/${encodeURIComponent(targetConvId)}/messages`,
+        apiUrl(`/api/v1/conversations/${encodeURIComponent(targetConvId)}/messages`),
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -365,7 +367,13 @@ export function App() {
       const mData = (await mResp.json()) as { run: HarnessRun };
       await fetchConversationDetail(targetConvId, false);
       attachRunStream(targetConvId, mData.run.run_id);
-      setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: "smooth" }), 80);
+      setTimeout(
+        () =>
+          scrollEndRef.current?.scrollIntoView({
+            behavior: initialQuery.embedMode ? "auto" : "smooth",
+          }),
+        80,
+      );
     } catch {
       setBusy(false);
     }
@@ -379,7 +387,7 @@ export function App() {
     if (!activeConvId) return;
     setResolvingApproval(true);
     try {
-      await fetch(`/api/v1/runs/${encodeURIComponent(runId)}/resume`, {
+      await fetch(apiUrl(`/api/v1/runs/${encodeURIComponent(runId)}/resume`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ approvalId, decision }),
@@ -407,7 +415,9 @@ export function App() {
 
   async function handleForkConversation() {
     if (!activeConvId) return;
-    const resp = await fetch(`/api/v1/conversations/${encodeURIComponent(activeConvId)}/fork`, {
+    const resp = await fetch(
+      apiUrl(`/api/v1/conversations/${encodeURIComponent(activeConvId)}/fork`),
+      {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
@@ -422,7 +432,7 @@ export function App() {
     setAttachingLiveEda(true);
     setHighlightMessage(null);
     try {
-      const resp = await fetch("/api/v1/eda/attach", {
+      const resp = await fetch(apiUrl("/api/v1/eda/attach"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -499,7 +509,7 @@ export function App() {
     setHighlighting(true);
     setHighlightMessage(null);
     try {
-      const resp = await fetch("/api/v1/eda/highlight", {
+      const resp = await fetch(apiUrl("/api/v1/eda/highlight"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -539,7 +549,7 @@ export function App() {
   async function handleClearLiveHighlights() {
     setHighlighting(true);
     try {
-      await fetch("/api/v1/eda/highlight", {
+      await fetch(apiUrl("/api/v1/eda/highlight"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -557,7 +567,7 @@ export function App() {
     runId: string,
     instruction: string,
   ): Promise<{ queued: boolean; queueDepth: number } | null> {
-    const resp = await fetch(`/api/v1/runs/${encodeURIComponent(runId)}/steer`, {
+    const resp = await fetch(apiUrl(`/api/v1/runs/${encodeURIComponent(runId)}/steer`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ instruction }),
@@ -570,7 +580,7 @@ export function App() {
     setExportingSmt(true);
     setHighlightMessage(null);
     try {
-      const resp = await fetch("/api/v1/eda/export-smt", {
+      const resp = await fetch(apiUrl("/api/v1/eda/export-smt"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -781,7 +791,7 @@ export function App() {
               <button
                 type="button"
                 className="c-chip"
-                style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                style={{ height: 26, padding: "0 7px", fontSize: 11 }}
                 onClick={handleNewTask}
               >
                 <Plus size={12} />
@@ -791,24 +801,62 @@ export function App() {
                 <button
                   type="button"
                   className="c-chip"
-                  style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                  style={{ height: 26, padding: "0 7px", fontSize: 11 }}
                   disabled={attachingLiveEda}
                   onClick={() => void handleAttachLiveEda()}
                 >
                   <RefreshCw size={11} className={attachingLiveEda ? "spin" : undefined} />
-                  {attachingLiveEda ? "同步中" : "同步画布"}
+                  {attachingLiveEda ? "同步" : "同步"}
                 </button>
               )}
               {artifacts.length > 0 && (
                 <button
                   type="button"
                   className={`c-chip ${docOpen ? "active" : ""}`}
-                  style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                  style={{ height: 26, padding: "0 7px", fontSize: 11 }}
                   onClick={() => setDocOpen((v) => !v)}
                 >
                   产物 ({artifacts.length})
                 </button>
               )}
+              {canModifyHostIFrame && (
+                <button
+                  type="button"
+                  className="c-chip"
+                  style={{ height: 26, padding: "0 7px", fontSize: 11 }}
+                  title={dockSide === "right" ? "一键贴左停靠（免拖动）" : "一键贴右停靠（免拖动）"}
+                  onClick={() => {
+                    const nextSide = dockSide === "right" ? "left" : "right";
+                    setDockSide(nextSide);
+                    void window.eda?.sys_IFrame
+                      ?.modifyIFrame?.("pcb-eco-agent-panel", {
+                        x: nextSide === "left" ? 16 : 99999,
+                        y: 64,
+                      })
+                      .catch(() => false);
+                  }}
+                >
+                  {dockSide === "right" ? "靠左" : "靠右"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="c-chip"
+                style={{ height: 26, padding: "0 7px", fontSize: 11 }}
+                title="在系统浏览器独立窗口打开（120Hz 原生拖动）"
+                onClick={() => {
+                  const base = getApiBase() || window.location.origin;
+                  const targetUrl = `${base}/?embed=eda&autoAttach=1`;
+                  if (typeof window.eda?.sys_Window?.open === "function") {
+                    void window.eda.sys_Window.open(targetUrl);
+                  } else {
+                    window.open(targetUrl, "_blank");
+                  }
+                }}
+              >
+                <ExternalLink size={11} />
+                独立窗
+              </button>
             </div>
           </header>
         )}
@@ -904,8 +952,8 @@ export function App() {
                     )}
                     {boot?.edaExtensionAvailable && boot.edaExtensionDownloadUrl && (
                       <a
-                        href={boot.edaExtensionDownloadUrl}
-                        download={boot.edaExtensionFilename ?? "pcb-eco-agent_v0.1.1.eext"}
+                        href={apiUrl(boot.edaExtensionDownloadUrl)}
+                        download={boot.edaExtensionFilename ?? "pcb-eco-agent_v0.1.2.eext"}
                         className="plan-btn"
                         style={{
                           textDecoration: "none",
