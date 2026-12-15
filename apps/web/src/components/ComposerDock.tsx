@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
-  Cpu,
+  ChevronDown,
   Eye,
   FolderOpen,
-  ImagePlus,
   Link2,
   Plus,
   RefreshCw,
+  Shield,
   Sparkles,
   X,
 } from "lucide-react";
@@ -113,12 +113,12 @@ export function ComposerDock({
   const [openPopover, setOpenPopover] = useState<"project" | "policy" | "model" | null>(
     null,
   );
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !onDatasheetImageChange) return;
+  function readImageFile(file: File) {
+    if (!onDatasheetImageChange) return;
+    if (!file.type.startsWith("image/")) return;
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result ?? "");
@@ -127,11 +127,52 @@ export function ComposerDock({
       onDatasheetImageChange({
         mimeType: m[1],
         base64: m[2],
-        label: file.name,
+        label: file.name || "clipboard-screenshot.png",
         dataUrl,
       });
     };
     reader.readAsDataURL(file);
+  }
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    readImageFile(file);
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (!onDatasheetImageChange) return;
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgItem = items.find((item) => item.type.startsWith("image/"));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    readImageFile(file);
+  }
+
+  function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (!onDatasheetImageChange) return;
+    if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
+      e.preventDefault();
+      if (!isDraggingFile) setIsDraggingFile(true);
+    }
+  }
+
+  function handleDragLeave(e: React.DragEvent<HTMLDivElement>) {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDraggingFile(false);
+    }
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    setIsDraggingFile(false);
+    if (!onDatasheetImageChange) return;
+    const file = Array.from(e.dataTransfer?.files ?? []).find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    e.preventDefault();
+    readImageFile(file);
   }
 
   useEffect(() => {
@@ -510,191 +551,177 @@ export function ComposerDock({
         </div>
       )}
 
-      {/* Main Rounded Input Card */}
-      <div className="input-card">
-        <div className="composer-context-bar" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-          {isLiveBound ? (
-            <>
+      {/* White Input Card + Fused Bottom Tray (MiiMiao-style) */}
+      <div
+        className={`composer-shell ${isDraggingFile ? "drag-over" : ""}`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <div className="input-card">
+          {datasheetImage && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "6px 10px",
+                margin: "0 0 8px",
+                borderRadius: 8,
+                background: "#f8fafc",
+                border: "1px solid #cbd5e1",
+                fontSize: 12,
+              }}
+            >
+              <img
+                src={datasheetImage.dataUrl}
+                alt={datasheetImage.label}
+                style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 4 }}
+              />
+              <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                已附器件规格书截图：<strong>{datasheetImage.label}</strong>
+              </span>
               <button
                 type="button"
-                className="project-pill"
+                onClick={() => onDatasheetImageChange?.(null)}
                 style={{
-                  background: "#ecfdf5",
-                  borderColor: "#a7f3d0",
-                  color: "#065f46",
+                  border: "none",
+                  background: "transparent",
+                  cursor: "pointer",
+                  padding: 2,
+                  color: "var(--ink-3)",
                 }}
+                aria-label="移除规格书截图"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          <textarea
+            className="composer-textarea"
+            rows={2}
+            value={prompt}
+            disabled={disabled}
+            placeholder={
+              placeholder ??
+              "描述你的硬件改版诉求，或直接粘贴 (⌘V) / 拖入芯片规格书截图..."
+            }
+            onPaste={handlePaste}
+            onChange={(e) => onPromptChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (prompt.trim() && !disabled) {
+                  setOpenPopover(null);
+                  onSubmit();
+                }
+              }
+            }}
+          />
+
+          <div className="composer-bottom">
+            <div className="composer-left-tools">
+              {onDatasheetImageChange && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    style={{ display: "none" }}
+                    onChange={handleFileChange}
+                  />
+                  <button
+                    type="button"
+                    className={`composer-icon-btn ${datasheetImage ? "active" : ""}`}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="上传或直接粘贴 (⌘V) / 拖入芯片规格书截图"
+                    aria-label="添加芯片规格书截图"
+                  >
+                    <Plus size={15} />
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="composer-right-tools">
+              <button
+                type="button"
+                className={`composer-model-btn ${openPopover === "model" ? "active" : ""}`}
+                onClick={() => setOpenPopover(openPopover === "model" ? null : "model")}
+              >
+                <span>{vendorLabel}</span>
+                <ChevronDown size={13} />
+              </button>
+
+              <button
+                type="button"
+                className="send-btn"
+                aria-label="发送指令"
+                disabled={disabled || !prompt.trim()}
+                onClick={() => {
+                  setOpenPopover(null);
+                  onSubmit();
+                }}
+              >
+                <ArrowUp size={17} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Tray: File/Project Context + Execution Policy */}
+        <div className="composer-tray">
+          <div className="composer-tray-group">
+            {isLiveBound ? (
+              <button
+                type="button"
+                className={`tray-btn tray-live ${openPopover === "project" ? "active" : ""}`}
                 onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
                 title={projectPath}
               >
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: "50%",
-                    background: "#10b981",
-                    display: "inline-block",
-                    flexShrink: 0,
-                  }}
-                />
+                <span className="tray-live-dot" />
                 <span className="mono">
                   {compactEmbed ? shortLiveName : `已直连：${shortLiveName}`}
                 </span>
+                <ChevronDown size={12} />
               </button>
+            ) : (
+              <button
+                type="button"
+                className={`tray-btn ${openPopover === "project" ? "active" : ""}`}
+                onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
+                title={projectPath}
+              >
+                <FolderOpen size={13} />
+                <span className="mono">{shortProject}</span>
+                <ChevronDown size={12} />
+              </button>
+            )}
 
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                {onAttachLiveEda && (
-                  <button
-                    type="button"
-                    className="project-pill"
-                    style={{ cursor: "pointer" }}
-                    disabled={attachingLiveEda || disabled}
-                    onClick={onAttachLiveEda}
-                    title="从当前嘉立创EDA窗口重新读取画布与 BOM"
-                  >
-                    <RefreshCw size={11} className={attachingLiveEda ? "spin" : undefined} />
-                    <span>{attachingLiveEda ? "同步中..." : "重新同步"}</span>
-                  </button>
-                )}
-                {!compactEmbed && (
-                  <button
-                    type="button"
-                    className="project-pill"
-                    style={{ cursor: "pointer", background: "#ffffff", color: "var(--ink-3)" }}
-                    onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
-                  >
-                    <FolderOpen size={11} />
-                    <span>切回本地 .eprj3</span>
-                  </button>
-                )}
-              </div>
-            </>
-          ) : (
             <button
               type="button"
-              className="project-pill"
-              onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
-              title={projectPath}
-            >
-              <FolderOpen size={13} />
-              <span className="mono">{shortProject}</span>
-            </button>
-          )}
-        </div>
-
-        {datasheetImage && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "6px 10px",
-              margin: "0 0 6px",
-              borderRadius: 8,
-              background: "#f8fafc",
-              border: "1px solid #cbd5e1",
-              fontSize: 12,
-            }}
-          >
-            <img
-              src={datasheetImage.dataUrl}
-              alt={datasheetImage.label}
-              style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 4 }}
-            />
-            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              已附器件规格书截图：<strong>{datasheetImage.label}</strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => onDatasheetImageChange?.(null)}
-              style={{
-                border: "none",
-                background: "transparent",
-                cursor: "pointer",
-                padding: 2,
-                color: "var(--ink-3)",
-              }}
-              aria-label="移除规格书截图"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
-
-        <textarea
-          className="composer-textarea"
-          rows={2}
-          value={prompt}
-          disabled={disabled}
-          placeholder={
-            placeholder ??
-            "描述你的硬件改版诉求，例如：直连检查当前嘉立创窗口、把扩展库阻容收敛为基础库、TPS54331 缺货换国产现货并重算 3.3V 分压..."
-          }
-          onChange={(e) => onPromptChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              if (prompt.trim() && !disabled) {
-                setOpenPopover(null);
-                onSubmit();
-              }
-            }
-          }}
-        />
-
-        <div className="composer-bottom">
-          <div className="composer-chips">
-            <button
-              type="button"
-              className={`c-chip ${openPopover === "policy" ? "active" : ""}`}
+              className={`tray-btn tray-policy ${executionPolicy === "read_only" ? "readonly" : ""} ${openPopover === "policy" ? "active" : ""}`}
               onClick={() => setOpenPopover(openPopover === "policy" ? null : "policy")}
             >
-              <Plus size={13} />
-              {POLICY_LABELS[executionPolicy]}
+              <Shield size={13} />
+              <span>{POLICY_LABELS[executionPolicy]}</span>
+              <ChevronDown size={12} />
             </button>
-
-            <button
-              type="button"
-              className={`c-chip ${openPopover === "model" ? "active" : ""}`}
-              onClick={() => setOpenPopover(openPopover === "model" ? null : "model")}
-            >
-              <Cpu size={13} />
-              {vendorLabel}
-            </button>
-
-            {onDatasheetImageChange && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  style={{ display: "none" }}
-                  onChange={handleFileChange}
-                />
-                <button
-                  type="button"
-                  className={`c-chip ${datasheetImage ? "active" : ""}`}
-                  onClick={() => fileInputRef.current?.click()}
-                  title="上传候选 IC 的 Datasheet 规格书或引脚定义截图（多模态视觉提取参数）"
-                >
-                  <ImagePlus size={13} />
-                  {datasheetImage ? "已附手册截图" : compactEmbed ? "附截图" : "附手册截图"}
-                </button>
-              </>
-            )}
           </div>
 
-          <button
-            type="button"
-            className="send-btn"
-            aria-label="发送指令"
-            disabled={disabled || !prompt.trim()}
-            onClick={() => {
-              setOpenPopover(null);
-              onSubmit();
-            }}
-          >
-            <ArrowUp size={17} />
-          </button>
+          {isLiveBound && onAttachLiveEda && (
+            <button
+              type="button"
+              className="tray-btn"
+              disabled={attachingLiveEda || disabled}
+              onClick={onAttachLiveEda}
+              title="从当前嘉立创EDA窗口重新读取画布与 BOM"
+            >
+              <RefreshCw size={11} className={attachingLiveEda ? "spin" : undefined} />
+              <span>{attachingLiveEda ? "同步中..." : "重新同步"}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
