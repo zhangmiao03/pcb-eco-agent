@@ -14,9 +14,7 @@
     "test": "pnpm -r --if-present test",
     "probe:eda": "node scripts/probe-lceda.mjs",
     "pcb-eco": "node packages/cli/dist/index.js",
-    "mcp": "node packages/mcp-server/dist/index.js",
-    "mcp:http": "node packages/mcp-server/dist/index.js --http --port 3181",
-    "mcp:config": "node scripts/print-agent-config.mjs",
+    "skill:install": "node scripts/print-agent-config.mjs",
     "workbench": "node packages/cli/dist/index.js serve",
     "bench": "node packages/cli/dist/index.js bench"
   },

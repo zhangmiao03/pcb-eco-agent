@@ -132,7 +132,7 @@ export function evaluateToolPermission(params: {
   if (!frozenToolsAllow.includes(toolName)) {
     return {
       decision: "deny",
-      reason: `工具 '${toolName}' 不在当前 Run 冻结的 MCP 工具合同 (tools_allow) 中，已 Fail-Closed 拒绝。`,
+      reason: `工具 '${toolName}' 不在当前 Run 冻结的工具合同 (tools_allow) 中，已 Fail-Closed 拒绝。`,
       isWriteOperation: true,
     };
   }

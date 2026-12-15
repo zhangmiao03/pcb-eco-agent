@@ -174,7 +174,7 @@ function ToolCard({ tool }: { tool: ToolTrace }) {
       {expanded && (
         <div className="tool-block-detail">
           <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
-            MCP 工具：<code className="mono">{tool.tool_name}</code>
+            工具：<code className="mono">{tool.tool_name}</code>
           </div>
           {tool.result?.message && (
             <div style={{ fontSize: 12.5, color: "var(--ink-1)" }}>{tool.result.message}</div>
@@ -241,7 +241,7 @@ export function HarnessTurnCard({
           <span>
             {isLive
               ? "正在执行工程推理与工具链..."
-              : `思考与工具轨迹（${run.tools.length} 项 MCP 工具 · ${run.stages.length} 个阶段）`}
+              : `思考与工具轨迹（${run.tools.length} 项工具 · ${run.stages.length} 个阶段）`}
           </span>
         </button>
 

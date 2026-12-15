@@ -569,59 +569,15 @@ export function ComposerDock({
               </div>
             </>
           ) : (
-            <>
-              <button
-                type="button"
-                className="project-pill"
-                onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
-                title={projectPath}
-              >
-                <FolderOpen size={13} />
-                <span className="mono">{shortProject}</span>
-              </button>
-
-              {onAttachLiveEda && (
-                <button
-                  type="button"
-                  className="project-pill"
-                  style={{
-                    background: liveEdaStatus?.preferredUserSessionId ? "#ecfdf5" : "#f5f5f5",
-                    borderColor: liveEdaStatus?.preferredUserSessionId ? "#a7f3d0" : "var(--border)",
-                    color: liveEdaStatus?.preferredUserSessionId ? "#065f46" : "var(--ink-3)",
-                    cursor: liveEdaStatus?.preferredUserSessionId ? "pointer" : "default",
-                  }}
-                  disabled={attachingLiveEda || disabled || !liveEdaStatus?.preferredUserSessionId}
-                  onClick={onAttachLiveEda}
-                  title={
-                    liveWindowTitle
-                      ? `直连读取当前打开的嘉立创EDA专业版窗口：${liveWindowTitle}`
-                      : "未检测到运行中的嘉立创EDA专业版窗口"
-                  }
-                >
-                  <span
-                    style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: "50%",
-                      background: liveEdaStatus?.preferredUserSessionId ? "#10b981" : "#a1a1aa",
-                      display: "inline-block",
-                    }}
-                  />
-                  <Link2 size={12} />
-                  <span>
-                    {attachingLiveEda
-                      ? "正在直连..."
-                      : liveWindowTitle
-                        ? compactEmbed
-                          ? "直连画布"
-                          : `直连当前 EDA 窗口 (${liveWindowTitle.slice(0, 14)}${liveWindowTitle.length > 14 ? "…" : ""})`
-                        : compactEmbed
-                          ? "未检测到窗口"
-                          : "未检测到实时 EDA 窗口"}
-                  </span>
-                </button>
-              )}
-            </>
+            <button
+              type="button"
+              className="project-pill"
+              onClick={() => setOpenPopover(openPopover === "project" ? null : "project")}
+              title={projectPath}
+            >
+              <FolderOpen size={13} />
+              <span className="mono">{shortProject}</span>
+            </button>
           )}
         </div>
 

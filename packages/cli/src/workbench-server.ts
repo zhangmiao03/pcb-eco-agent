@@ -21,7 +21,6 @@ import {
   type L2CrossModelInput,
   type ReasoningEffortLevel,
 } from "@pcb-eco/core";
-import { handleMcpHttpRequest } from "@pcb-eco/mcp-server";
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
   captureLiveCanvasPreview,
@@ -263,7 +262,8 @@ async function buildOverviewPayload() {
     repoRoot: REPO_ROOT,
     lcedaProAvailable: existsSync(DEFAULT_LCEDA_BIN),
     lcedaProPath: DEFAULT_LCEDA_BIN,
-    mcpServerPath: join(REPO_ROOT, "packages/mcp-server/dist/index.js"),
+    skillPath: join(REPO_ROOT, "skills/pcb-eco-agent"),
+    cliEntryPath: join(REPO_ROOT, "packages/cli/dist/index.js"),
     vendors,
     benchmarks: loadSavedBenchmarks(),
     cases: [
@@ -442,11 +442,6 @@ export async function startWorkbenchServer(options: {
     const parsedUrl = new URL(url, `http://${host}:${port}`);
     const pathname = parsedUrl.pathname;
 
-    if (pathname === "/mcp") {
-      await handleMcpHttpRequest(req, res);
-      return;
-    }
-
     if (method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
@@ -528,8 +523,8 @@ export async function startWorkbenchServer(options: {
           edaExtensionAvailable: extAsset.exists,
           edaExtensionFilename: extAsset.filename,
           edaExtensionDownloadUrl: "/api/v1/eda/extension.eext",
-          mcpServerPath: join(REPO_ROOT, "packages/mcp-server/dist/index.js"),
-          mcpHttpUrl: `http://localhost:${port}/mcp`,
+          skillPath: join(REPO_ROOT, "skills/pcb-eco-agent"),
+          cliEntryPath: join(REPO_ROOT, "packages/cli/dist/index.js"),
           frozenMcpTools: [...FROZEN_HARNESS_MCP_TOOLS],
           vendors,
           benchmarks: loadSavedBenchmarks(),

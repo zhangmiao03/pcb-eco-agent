@@ -1,15 +1,21 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  auditLockedZoneDrift,
+  DEFAULT_DRIFT_TOLERANCE_MIL,
   diagnoseBom,
   formatDiagnosticMarkdown,
   formatEcoReportMarkdown,
+  planL2CrossModelEco,
+  solveBasicPartFeedbackDivider,
   type EcoVariantTarget,
   type GlobalModelVendorId,
   type L2CrossModelInput,
 } from "@pcb-eco/core";
 import {
+  clearLiveGuiHighlights,
   enrichBomParts,
   executeL1EcoApply,
   executeL2CrossModelEco,
@@ -18,8 +24,12 @@ import {
   formatBeginnerOrderGuideMarkdown,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
+  highlightLiveGuiComponents,
+  inspectLiveGuiSession,
+  parseLiveEdaSessionId,
   readEprj3Project,
   resolveUniversalL2Input,
+  verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 import { startWorkbenchServer } from "./workbench-server.js";
 import {
@@ -34,16 +44,32 @@ function printHelp(): void {
   console.log(`pcb-eco — 硬件工程供应链齐套与多变体 ECO 重构 Agent CLI
 
 Usage:
-  pcb-eco diagnose   --project <eprj3-dir-or-file> [options]
+  pcb-eco diagnose   (--project <eprj3-dir-or-file> | --live | --live-session <id>) [options]
+  pcb-eco verify     (--project <eprj3-dir-or-file> | --live | --live-session <id>) [--base <dir>] [--locked U1,U2] [--json]
+  pcb-eco divider    --vout <volts> --vref <volts> [--footprint 0603] [--max-error 1] [--json]
+  pcb-eco live       [--inspect | --highlight <U1,C2> [--canvas schematic|pcb] [--level warn|error] | --clear] [--session <id>] [--json]
   pcb-eco apply      --project <eprj3-dir-or-file> --out-project <dir> [options]
-  pcb-eco eco-l2     --project <eprj3-dir-or-file> [--spec <eco-spec.json> | --candidate <C-ID>] [options]
+  pcb-eco eco-l2     (--project <eprj3-dir-or-file> | --live | --live-session <id>) [--spec <eco-spec.json> | --candidate <C-ID>] [--dry-run] [options]
   pcb-eco derive     --project <eprj3-dir-or-file> --spec <eco-spec.json> --out-dir <dir> [options]
   pcb-eco export-smt [--project <eprj3-dir-or-file>] --out-dir <dir> [--no-order-urls] [--json]
   pcb-eco serve      [--port 3180] [--host 127.0.0.1]
   pcb-eco bench      --vendor <deterministic|all|openai|anthropic|google|deepseek|qwen|glm|kimi|minimax|doubao|mistral> [--model <id>] [--live-eda] [--out-dir <dir>]
 
 Options:
-  --project <path>        Target .eprj3 folder or manifest file (required)
+  --project <path>        Target .eprj3 folder, manifest file, or live-eda://<sessionId> URI
+  --live                  Operate read-only on currently open JLCEDA Pro GUI window (or enable live LIB_Device lookup)
+  --live-session <id>     Target specific alive JLCEDA Pro sessionId for diagnose / verify / eco-l2 --dry-run
+  --dry-run               Plan L2 cross-model ECO without writing files (mandatory when using live window)
+  --base <dir>            Baseline .eprj3 folder for locked-zone 0-mil drift check (with verify)
+  --locked <list>         Comma-separated locked designators (with verify --base)
+  --vout <volts>          Target output voltage in Volts (for divider)
+  --vref <volts>          Feedback reference voltage in Volts (for divider)
+  --max-error <pct>       Maximum divider error percentage (default: 1)
+  --inspect               Inspect live JLCEDA Pro GUI window (for live)
+  --highlight <list>      Comma-separated designators to highlight on live JLCEDA canvas (for live)
+  --clear                 Clear indicator markers on live JLCEDA canvas (for live)
+  --canvas <type>         schematic | pcb (for live --highlight, default: schematic)
+  --level <lvl>           warn | error | info (for live --highlight, default: warn)
   --out-project <dir>     Output directory for refactored .eprj3 project (for apply/eco-l2)
   --spec <file>           L2 cross-model ECO spec JSON (optional when --candidate is passed)
   --candidate <C-ID>      Zero-spec candidate LCSC C-ID (e.g. C509397) discovered via SCH_Netlist
@@ -67,7 +93,7 @@ Options:
 `);
 }
 
-function parseFlags(argv: string[]): { command?: string; flags: Record<string, string | boolean> } {
+export function parseFlags(argv: string[]): { command?: string; flags: Record<string, string | boolean> } {
   const [command, ...rest] = argv;
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < rest.length; i++) {
@@ -95,11 +121,37 @@ function parseTarget(raw: string | boolean | undefined): EcoVariantTarget {
 
 async function runDiagnose(flags: Record<string, string | boolean>): Promise<void> {
   const projectArg = typeof flags.project === "string" ? flags.project : undefined;
-  if (!projectArg) {
-    throw new Error("Missing required option: --project <path-to-eprj3>");
+  const target = parseTarget(flags.target);
+  const nominalRailVoltageV =
+    typeof flags["rail-voltage"] === "string" ? Number(flags["rail-voltage"]) : 5;
+  const liveSessionArg = typeof flags["live-session"] === "string" ? flags["live-session"].trim() : undefined;
+  const uriSessionId = parseLiveEdaSessionId(projectArg);
+  const isLiveOnly = Boolean(liveSessionArg || uriSessionId || (flags.live && !projectArg));
+
+  if (isLiveOnly) {
+    const snap = await inspectLiveGuiSession({
+      sessionId: liveSessionArg || uriSessionId,
+      target,
+      nominalRailVoltageV,
+      includePcb: true,
+      capturePreview: false,
+    });
+    const output = flags.json
+      ? JSON.stringify({ sessionId: snap.sessionId, friendlyName: snap.friendlyName, ...snap.diagnostic }, null, 2) + "\n"
+      : formatDiagnosticMarkdown(snap.diagnostic) + "\n";
+    if (typeof flags.out === "string") {
+      writeFileSync(resolve(flags.out), output, "utf8");
+      console.log(`Diagnostic report written to ${resolve(flags.out)}`);
+    } else {
+      process.stdout.write(output);
+    }
+    return;
   }
 
-  const target = parseTarget(flags.target);
+  if (!projectArg) {
+    throw new Error("Missing required option: --project <path-to-eprj3> (or pass --live / --live-session <id>)");
+  }
+
   const parsed = readEprj3Project(projectArg);
   const defaultSiblingSnapshot = join(dirname(parsed.projectDir), "device-snapshot.json");
   const snapshotPath =
@@ -107,8 +159,6 @@ async function runDiagnose(flags: Record<string, string | boolean>): Promise<voi
   const saveSnapshotPath =
     typeof flags["save-snapshot"] === "string" ? resolve(flags["save-snapshot"]) : undefined;
   const live = Boolean(flags.live);
-  const nominalRailVoltageV =
-    typeof flags["rail-voltage"] === "string" ? Number(flags["rail-voltage"]) : 5;
 
   const { parts, resolverMode } = await enrichBomParts(parsed.bomParts, {
     snapshotPath,
@@ -133,6 +183,195 @@ async function runDiagnose(flags: Record<string, string | boolean>): Promise<voi
   } else {
     process.stdout.write(output);
   }
+}
+
+async function runVerify(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  const liveSessionArg = typeof flags["live-session"] === "string" ? flags["live-session"].trim() : undefined;
+  const uriSessionId = parseLiveEdaSessionId(projectArg);
+  const isLive = Boolean(liveSessionArg || uriSessionId || (flags.live && !projectArg));
+
+  if (isLive) {
+    const snap = await inspectLiveGuiSession({
+      sessionId: liveSessionArg || uriSessionId,
+      includePcb: true,
+      capturePreview: false,
+      liveDeviceLookup: false,
+    });
+    const schSet = new Set(snap.schematicPositions.map((p) => p.designator));
+    const pcbSet = new Set(snap.pcbPlacements.map((p) => p.designator));
+    const bomSet = new Set(snap.bomParts.filter((b) => b.addIntoBom !== false).map((b) => b.designator));
+    const missingInPcb = [...schSet].filter((d) => !pcbSet.has(d));
+    const extraInPcb = [...pcbSet].filter((d) => !schSet.has(d));
+    const consistent = missingInPcb.length === 0 && extraInPcb.length === 0;
+    const payload = {
+      live: true,
+      sessionId: snap.sessionId,
+      friendlyName: snap.friendlyName,
+      consistent,
+      schCount: schSet.size,
+      pcbCount: pcbSet.size,
+      bomCount: bomSet.size,
+      missingInPcb,
+      extraInPcb,
+      ratlinesCount: snap.ratlinesCount,
+      schDrcCount: snap.schDrcCount,
+    };
+    const text = flags.json
+      ? JSON.stringify(payload, null, 2) + "\n"
+      : [
+          `# Live Three-Way Consistency Audit (${snap.friendlyName})`,
+          `- Consistent: ${consistent ? "PASS" : "FAIL"} (SCH=${schSet.size}, PCB=${pcbSet.size}, BOM=${bomSet.size})`,
+          `- PCB Ratlines: ${snap.ratlinesCount}`,
+          missingInPcb.length > 0 ? `- Missing in PCB: ${missingInPcb.join(", ")}` : null,
+          extraInPcb.length > 0 ? `- Extra in PCB: ${extraInPcb.join(", ")}` : null,
+        ]
+          .filter(Boolean)
+          .join("\n") + "\n";
+    process.stdout.write(text);
+    if (!consistent) process.exitCode = 2;
+    return;
+  }
+
+  if (!projectArg) {
+    throw new Error("verify requires --project <eprj3-dir> or --live / --live-session <id>");
+  }
+
+  const threeWay = verifyThreeWayConsistency(projectArg);
+  let lockAudit = undefined;
+  const baseArg = typeof flags.base === "string" ? flags.base : undefined;
+  if (baseArg) {
+    const baseParsed = readEprj3Project(baseArg);
+    const afterParsed = readEprj3Project(projectArg);
+    const lockedRaw = typeof flags.locked === "string" ? flags.locked : "";
+    const lockedList = lockedRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const designators = new Set<string>(
+      lockedList.length > 0 ? lockedList : baseParsed.pcbPlacements.map((p) => p.designator),
+    );
+    lockAudit = auditLockedZoneDrift(
+      baseParsed.pcbPlacements,
+      afterParsed.pcbPlacements,
+      designators,
+      DEFAULT_DRIFT_TOLERANCE_MIL,
+    );
+  }
+
+  const payload = {
+    projectPath: resolve(projectArg),
+    threeWay,
+    lockAudit,
+  };
+  const text = flags.json
+    ? JSON.stringify(payload, null, 2) + "\n"
+    : [
+        `# Three-Way Consistency Audit`,
+        `- Consistent: ${threeWay.consistent ? "PASS" : "FAIL"} (SCH=${threeWay.schCount}, PCB=${threeWay.pcbCount}, BOM=${threeWay.bomCount})`,
+        threeWay.missingInPcb.length > 0 ? `- Missing in PCB: ${threeWay.missingInPcb.join(", ")}` : null,
+        threeWay.extraInPcb.length > 0 ? `- Extra in PCB: ${threeWay.extraInPcb.join(", ")}` : null,
+        lockAudit
+          ? `- Locked-Zone Drift: ${lockAudit.driftedCount === 0 ? "PASS (0 drift)" : "FAIL"} (max=${lockAudit.maxDriftMil} mil across ${lockAudit.lockedCount} parts)`
+          : null,
+      ]
+        .filter(Boolean)
+        .join("\n") + "\n";
+  process.stdout.write(text);
+  if (!threeWay.consistent || (lockAudit && lockAudit.driftedCount > 0)) {
+    process.exitCode = 2;
+  }
+}
+
+async function runDivider(flags: Record<string, string | boolean>): Promise<void> {
+  const targetVoutV = Number(flags.vout);
+  const vrefV = Number(flags.vref);
+  if (!Number.isFinite(targetVoutV) || targetVoutV <= 0 || !Number.isFinite(vrefV) || vrefV <= 0) {
+    throw new Error("divider requires positive numeric --vout <volts> and --vref <volts>");
+  }
+  const footprint = typeof flags.footprint === "string" ? flags.footprint : "0603";
+  const maxErrorPct = typeof flags["max-error"] === "string" ? Number(flags["max-error"]) : 1;
+  const solution = solveBasicPartFeedbackDivider({
+    targetVoutV,
+    vrefV,
+    footprint,
+    maxErrorPct,
+  });
+  const text = flags.json
+    ? JSON.stringify(solution, null, 2) + "\n"
+    : [
+        `# Deterministic Feedback Divider Solution`,
+        `- Formula: Vout = Vref × (1 + R1 / R2)`,
+        `- Inputs: Target Vout = ${targetVoutV}V, Vref = ${vrefV}V, Package = ${footprint}`,
+        `- Top Resistor R1: ${solution.rTopOhm}Ω (${solution.rTopLcscId ?? "N/A"})`,
+        `- Bottom Resistor R2: ${solution.rBottomOhm}Ω (${solution.rBottomLcscId ?? "N/A"})`,
+        `- Actual Vout: ${solution.actualVoutV}V (error ${solution.relativeErrorPct.toFixed(4)}% <= ${maxErrorPct}%)`,
+      ].join("\n") + "\n";
+  process.stdout.write(text);
+}
+
+async function runLive(flags: Record<string, string | boolean>): Promise<void> {
+  const sessionId =
+    typeof flags.session === "string"
+      ? flags.session.trim()
+      : typeof flags["live-session"] === "string"
+        ? flags["live-session"].trim()
+        : undefined;
+
+  if (flags.clear) {
+    const res = await clearLiveGuiHighlights({ sessionId });
+    process.stdout.write(
+      flags.json ? JSON.stringify(res, null, 2) + "\n" : `Cleared highlights on session ${res.sessionId} (removed=${res.removed})\n`,
+    );
+    return;
+  }
+
+  if (typeof flags.highlight === "string" && flags.highlight.trim()) {
+    const level: "error" | "warn" | "info" =
+      flags.level === "error" || flags.level === "info" ? flags.level : "warn";
+    const canvas = flags.canvas === "pcb" ? "pcb" : "schematic";
+    const items = flags.highlight
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((designator) => ({ designator, level }));
+    const res = await highlightLiveGuiComponents({ sessionId, items, canvas, zoom: true });
+    process.stdout.write(
+      flags.json
+        ? JSON.stringify(res, null, 2) + "\n"
+        : `Highlighted [${res.highlightedDesignators.join(", ")}] on ${res.canvas} (${res.pageName})\n`,
+    );
+    return;
+  }
+
+  const target = parseTarget(flags.target);
+  const snap = await inspectLiveGuiSession({
+    sessionId,
+    target,
+    capturePreview: false,
+  });
+  const payload = {
+    sessionId: snap.sessionId,
+    friendlyName: snap.friendlyName,
+    activeDocType: snap.activeDocType,
+    selectedDesignators: snap.selectedDesignators,
+    schCount: snap.schematicPositions.length,
+    pcbCount: snap.pcbPlacements.length,
+    ratlinesCount: snap.ratlinesCount,
+    schDrcCount: snap.schDrcCount,
+    localProjectDir: snap.localProjectDir,
+    diagnosticSummary: snap.diagnostic.summary,
+  };
+  const text = flags.json
+    ? JSON.stringify(payload, null, 2) + "\n"
+    : [
+        `# Live JLCEDA Window: ${snap.friendlyName}`,
+        `- Session: \`${snap.sessionId}\``,
+        `- Active Canvas: ${snap.activeDocType ?? "unknown"} | Selected: ${snap.selectedDesignators?.join(", ") || "(none)"}`,
+        `- SCH=${snap.schematicPositions.length}, PCB=${snap.pcbPlacements.length}, Ratlines=${snap.ratlinesCount}, DRC=${snap.schDrcCount ?? "N/A"}`,
+        `- Basic Part Rate: ${snap.diagnostic.summary.currentBasicRatePct}% -> L1 ${snap.diagnostic.summary.projectedBasicRatePct}% (Est. Saved ¥${snap.diagnostic.summary.estimatedFeederFeeSavedCny})`,
+      ].join("\n") + "\n";
+  process.stdout.write(text);
 }
 
 async function runApply(flags: Record<string, string | boolean>): Promise<void> {
@@ -178,8 +417,15 @@ async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> 
   const projectArg = typeof flags.project === "string" ? flags.project : undefined;
   const specArg = typeof flags.spec === "string" ? flags.spec : undefined;
   const candidateArg = typeof flags.candidate === "string" ? flags.candidate : undefined;
-  if (!projectArg || (!specArg && !candidateArg)) {
-    throw new Error("eco-l2 requires --project <eprj3-dir> and either --spec <eco-spec.json> or --candidate <LCSC-C-ID>");
+  const liveSessionArg = typeof flags["live-session"] === "string" ? flags["live-session"].trim() : undefined;
+  const uriSessionId = parseLiveEdaSessionId(projectArg);
+  const useLiveEda = Boolean(liveSessionArg || uriSessionId || (flags.live && !projectArg));
+  const dryRun = Boolean(flags["dry-run"]) || useLiveEda;
+
+  if ((!projectArg && !useLiveEda) || (!specArg && !candidateArg)) {
+    throw new Error(
+      "eco-l2 requires (--project <eprj3-dir> or --live/--live-session <id>) and either --spec <eco-spec.json> or --candidate <LCSC-C-ID>",
+    );
   }
 
   const vendor =
@@ -203,7 +449,9 @@ async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> 
     lockedDesignators = specLocked;
   } else {
     const resolvedL2 = await resolveUniversalL2Input({
-      projectPath: projectArg,
+      projectPath: useLiveEda ? undefined : projectArg,
+      liveSessionId: liveSessionArg || uriSessionId,
+      useLiveEda,
       candidateLcscId: candidateArg!,
       targetDesignator: typeof flags.designator === "string" ? flags.designator : undefined,
       overrideVinV,
@@ -221,6 +469,33 @@ async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> 
   if (overrideVoutV !== undefined) input.circuitTargetVoutV = overrideVoutV;
   if (requiredTempMaxC !== undefined) input.requiredTempMaxC = requiredTempMaxC;
 
+  if (dryRun) {
+    const plan = await planL2CrossModelEco(input, { vendor, model });
+    const output = flags.json
+      ? JSON.stringify({ dryRun: true, live: useLiveEda, input, lockedDesignators, plan }, null, 2) + "\n"
+      : [
+          `# L2 Cross-Model ECO Plan (${useLiveEda ? "Live Session Dry-Run" : "Dry-Run"})`,
+          `- Designator: ${input.designator} (${input.oldChip.partName} -> ${input.candidateChip.partName})`,
+          `- Provider: ${plan.providerUsed} / ${plan.modelUsed}`,
+          `- Verdict: ${plan.approved ? "APPROVED" : "REJECTED"}`,
+          plan.safetyViolations.length > 0
+            ? `- Safety Violations: ${plan.safetyViolations.join("; ")}`
+            : "- Safety Guardrails: All passed",
+          plan.dividerSolution
+            ? `- Recalculated Divider: R1=${plan.dividerSolution.rTopOhm}Ω (${plan.dividerSolution.rTopLcscId}), R2=${plan.dividerSolution.rBottomOhm}Ω (${plan.dividerSolution.rBottomLcscId}), Vout=${plan.dividerSolution.actualVoutV}V (${plan.dividerSolution.relativeErrorPct.toFixed(4)}%)`
+            : null,
+        ]
+          .filter(Boolean)
+          .join("\n") + "\n";
+    if (typeof flags.out === "string") {
+      writeFileSync(resolve(flags.out), output, "utf8");
+      console.log(`L2 ECO plan written to ${resolve(flags.out)}`);
+    } else {
+      process.stdout.write(output);
+    }
+    return;
+  }
+
   const outputProjectPath =
     typeof flags["out-project"] === "string" ? resolve(flags["out-project"]) : undefined;
 
@@ -229,7 +504,7 @@ async function runEcoL2(flags: Record<string, string | boolean>): Promise<void> 
     : undefined;
 
   const report = await executeL2CrossModelEco({
-    projectPath: projectArg,
+    projectPath: projectArg!,
     outputProjectPath,
     input,
     lockedDesignators,
@@ -313,14 +588,26 @@ async function runExportSmt(flags: Record<string, string | boolean>): Promise<vo
   }
 }
 
-async function main(): Promise<void> {
-  const { command, flags } = parseFlags(process.argv.slice(2));
+export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const { command, flags } = parseFlags(argv);
   if (!command || command === "-h" || command === "--help" || flags.h || flags.help) {
     printHelp();
     return;
   }
   if (command === "diagnose") {
     await runDiagnose(flags);
+    return;
+  }
+  if (command === "verify") {
+    await runVerify(flags);
+    return;
+  }
+  if (command === "divider") {
+    await runDivider(flags);
+    return;
+  }
+  if (command === "live") {
+    await runLive(flags);
     return;
   }
   if (command === "apply") {
@@ -391,9 +678,18 @@ async function main(): Promise<void> {
   throw new Error(`Unknown command: ${command}. Run 'pcb-eco --help' for usage.`);
 }
 
-const isEntrypoint = process.argv[1]?.endsWith("index.js") || process.argv[1]?.endsWith("pcb-eco");
-if (isEntrypoint) {
-  main().catch((err) => {
+function checkIsEntrypoint(): boolean {
+  const arg1 = process.argv[1];
+  if (!arg1) return false;
+  try {
+    return realpathSync(resolve(arg1)) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (checkIsEntrypoint()) {
+  runCli().catch((err) => {
     console.error("pcb-eco error:", err instanceof Error ? err.message : err);
     process.exit(1);
   });

@@ -8,7 +8,6 @@ import {
   ExternalLink,
   GitBranch,
   Globe,
-  Link2,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -704,12 +703,6 @@ export function App() {
 
   const runById = new Map(runs.map((r) => [r.run_id, r]));
   const embedMode = initialQuery.embedMode;
-  const liveUserSession = liveEdaStatus?.sessions.find(
-    (s) => s.sessionId === liveEdaStatus.preferredUserSessionId,
-  );
-  const liveWindowTitle = liveUserSession?.title
-    ? liveUserSession.title.split("|")[0].trim()
-    : null;
   const allStarters = boot?.starters ?? [];
   const primaryStarters = allStarters.filter((s) => PRIMARY_STARTER_IDS.has(s.id));
   const secondaryStarters = allStarters.filter((s) => !PRIMARY_STARTER_IDS.has(s.id));
@@ -831,7 +824,7 @@ export function App() {
                 onClick={() => setNav("ecosystem")}
               >
                 <Globe size={14} />
-                评测与 MCP
+                评测与 Skill
               </button>
             </div>
 
@@ -872,7 +865,7 @@ export function App() {
                 </span>
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--ink-4)" }}>
-                HardwareAudit/v1 · {boot?.frozenMcpTools.length ?? 8} MCP Tools
+                HardwareAudit/v1 · 确定性硬件内核
               </div>
             </div>
           </>
@@ -906,7 +899,7 @@ export function App() {
               type="button"
               className="icon-btn"
               onClick={() => setNav("ecosystem")}
-              title="10 家模型评测与 MCP"
+              title="10 家模型评测与 Skill"
             >
               <Globe size={17} />
             </button>
@@ -1002,7 +995,7 @@ export function App() {
           <>
             <header className="surface-header">
               <div className="surface-header-title">
-                全球 10 家模型厂商 eco-bench 矩阵 & 标准 MCP Server 集成
+                全球 10 家模型厂商 eco-bench 矩阵 & Agent Skill 接入
               </div>
             </header>
             <div className="surface-scroll">
@@ -1010,44 +1003,35 @@ export function App() {
                 <VendorMatrixPanel vendors={boot.vendors} benchmarks={boot.benchmarks} />
                 <div className="panel">
                   <div className="panel-header">
-                    <h3 className="panel-title">标准 Stdio MCP Server 配置（即插即用）</h3>
+                    <h3 className="panel-title">Agent Skill + CLI 接入（让其他 AI 学会调用 PCB ECO Agent）</h3>
                   </div>
                   <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                     <div>
                       <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--ink-2)" }}>
-                        方式 A · Streamable HTTP MCP（推荐 · 与本地 :3180 工作台及跨端 Agent 共享）
+                        1. 一行安装 Skill（Claude Code / Codex / Antigravity / Cursor）
                       </div>
                       <pre className="code-block">
-                        {JSON.stringify(
-                          {
-                            mcpServers: {
-                              "pcb-eco-agent-http": {
-                                url: boot.mcpHttpUrl ?? "http://localhost:3180/mcp",
-                              },
-                            },
-                          },
-                          null,
-                          2,
-                        )}
+                        {`mkdir -p ~/.agents/skills && ln -sfn "${boot.skillPath ?? `${boot.workspace.repoRoot}/skills/pcb-eco-agent`}" ~/.agents/skills/pcb-eco-agent`}
                       </pre>
                     </div>
                     <div>
                       <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--ink-2)" }}>
-                        方式 B · Stdio MCP Server（Claude Code / Codex / Antigravity / Cursor 本地子进程）
+                        2. 外部 AI 操控嘉立创时的核心 CLI 命令
                       </div>
                       <pre className="code-block">
-                        {JSON.stringify(
-                          {
-                            mcpServers: {
-                              "pcb-eco-agent": {
-                                command: "node",
-                                args: [boot.mcpServerPath],
-                              },
-                            },
-                          },
-                          null,
-                          2,
-                        )}
+                        {[
+                          `# 实时视察当前嘉立创窗口（含选中器件与飞线）`,
+                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" live --inspect --json`,
+                          ``,
+                          `# BOM 基础库诊断 / 三端一致性核对`,
+                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" diagnose --live --target smt-costdown`,
+                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" verify --live --json`,
+                          ``,
+                          `# 确定性基础库分压重算 / 零 Spec L2 替料推演 / 一键 SMT 投产下单包`,
+                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" divider --vout 3.3 --vref 0.6 --json`,
+                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" eco-l2 --live --candidate C509397 --dry-run`,
+                          `node "${boot.cliEntryPath ?? `${boot.workspace.repoRoot}/packages/cli/dist/index.js`}" export-smt --project <eprj3-dir> --out-dir ./smt-pack`,
+                        ].join("\n")}
                       </pre>
                     </div>
                   </div>
@@ -1066,72 +1050,35 @@ export function App() {
                 </p>
               </div>
 
-              {!embedMode && (
+              {!embedMode && boot?.edaExtensionAvailable && boot.edaExtensionDownloadUrl && (
                 <div className="home-live-bar">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: "50%",
-                        background: liveWindowTitle ? "#10b981" : "#a1a1aa",
-                        flexShrink: 0,
-                      }}
-                    />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {liveWindowTitle
-                          ? `已检测到嘉立创EDA窗口：${liveWindowTitle}`
-                          : "未检测到运行中的嘉立创EDA专业版窗口"}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
-                        {boot?.edaExtensionAvailable
-                          ? "支持浏览器直连当前画布，或导入 .eext 插件直接在嘉立创EDA软件内呼出侧栏"
-                          : "支持直接连接本地打开的嘉立创EDA专业版窗口或加载下方 .eprj3 示例"}
-                      </div>
+                  <div style={{ flex: "1 1 260px", minWidth: 220 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>
+                      在嘉立创EDA专业版内使用？
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--ink-3)", marginTop: 2 }}>
+                      安装 .eext 扩展后，打开侧栏即可自动关联当前画板（无需手动直连）
                     </div>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    {liveWindowTitle && (
-                      <button
-                        type="button"
-                        className="plan-btn plan-btn-primary"
-                        style={{
-                          fontSize: 12,
-                          padding: "6px 12px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          whiteSpace: "nowrap",
-                        }}
-                        disabled={attachingLiveEda}
-                        onClick={() => void handleAttachLiveEda()}
-                      >
-                        <Link2 size={13} />
-                        {attachingLiveEda ? "正在直连..." : "一键直连当前窗口"}
-                      </button>
-                    )}
-                    {boot?.edaExtensionAvailable && boot.edaExtensionDownloadUrl && (
-                      <a
-                        href={apiUrl(boot.edaExtensionDownloadUrl)}
-                        download={boot.edaExtensionFilename ?? "pcb-eco-agent_v0.1.2.eext"}
-                        className="plan-btn"
-                        style={{
-                          textDecoration: "none",
-                          fontSize: 12,
-                          padding: "6px 11px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          whiteSpace: "nowrap",
-                        }}
-                        title="在嘉立创EDA 高级 (A) → 扩展管理器... → 导入扩展，选择此 .eext 文件"
-                      >
-                        <Download size={13} />
-                        下载嘉立创插件 (.eext)
-                      </a>
-                    )}
-                  </div>
+                  <a
+                    href={apiUrl(boot.edaExtensionDownloadUrl)}
+                    download={boot.edaExtensionFilename ?? "pcb-eco-agent_v0.1.2.eext"}
+                    className="plan-btn"
+                    style={{
+                      textDecoration: "none",
+                      fontSize: 12,
+                      padding: "6px 12px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
+                    }}
+                    title="在嘉立创EDA 高级 (A) → 扩展管理器... → 导入扩展，选择此 .eext 文件"
+                  >
+                    <Download size={13} />
+                    下载嘉立创插件 (.eext)
+                  </a>
                 </div>
               )}
 

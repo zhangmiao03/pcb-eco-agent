@@ -21,14 +21,14 @@
 
 ## 二、核心能力与架构定位
 
-`pcb-eco-agent` 采用 **「Web 双视角工作台 + 确定性 Agent Harness 底座 + 本地 `LCEDA-Pro` 桌面桥接」** 架构，并同步封装为标准 **CLI / Agent Skill / MCP Server**：
+`pcb-eco-agent` 采用 **「Web 双视角工作台 + 确定性 Agent Harness 底座 + 本地 `LCEDA-Pro` 桌面桥接」** 架构，并提供 **嘉立创EDA伴侣扩展（`.eext` 内嵌侧栏）+ 标准 Agent Skill 与 `pcb-eco` CLI**：
 
 - **解耦设计（杜绝大模型算术与坐标幻觉）**：
   - **大模型推理层**：精读新旧 Datasheet、推理电气等效与引脚映射、规划结构化 ECO 方案（JSON Schema 强约束）；
   - **确定性工程内核**：E24/E96 标准阻值与反馈分压公式验算（理论误差 `<1%`）、锁定区图元 0 漂移校验、`SCH_Source*` 原理图写入与双屏障等待、`PCB_Document` 局部围栏同步与 `rollbackCommandGroup` 事务回滚、`SCH_Drc`/`PCB_Drc.checkDetailed`/`format validate` 闭环复验。
 - **双模式运行**：
   - **本地一键复现模式（大赛评审默认）**：单命令启动本地 Harness 与 Web 工作台，直连本机 `LCEDA-Pro` 桌面端，零私有云依赖；
-  - **云端协同扩展模式**：借助 `LCEDA-Pro --mcp http` 跨域安全桥接，支持云端团队供应链知识库与多人 ECO 审计协作。
+  - **外部 AI 开放协同模式**：其他 AI Agent（Claude Code / Codex / Cursor / Antigravity）通过安装 `skills/pcb-eco-agent/SKILL.md` 即可直接调用 `pcb-eco` CLI 完成 BOM 诊断、三端核对、分压计算与安全改图。
 - **双视角界面**：
   - **极简复刻视角**：面向开源复刻者/创客，一键选择「基础库降本 / 缺货复活 / 国产平替」，输出可读改动与降本清单；
   - **专业 ECO 审计视角**：面向硬件工程师与评审，完整展示 Datasheet 依据、外围公式推导、画布高亮定位、锁定区零漂移报告与事务回滚日志。
@@ -43,12 +43,11 @@ pcb-eco-agent/
 │   └── web/                  # Web 双视角交互工作台（极简复刻 + 专业 ECO 审计）
 ├── packages/
 │   ├── core/                 # 领域模型、确定性电路公式引擎、多模型 Harness 编排
-│   ├── eda-bridge/           # LCEDA-Pro CLI / MCP 桌面桥接与事务执行器
+│   ├── eda-bridge/           # LCEDA-Pro CLI 桌面桥接、实时画板视察与事务执行器
 │   ├── eda-extension/        # 嘉立创EDA专业版伴侣插件（.eext 内嵌侧栏 + 选区直连）
-│   ├── cli/                  # pcb-eco 命令行工具 & eco-bench 多模型基准评测套件
-│   └── mcp-server/           # 标准 MCP Server（供第三方及官方画板 Agent 集成）
+│   └── cli/                  # pcb-eco 命令行工具、Web 工作台服务与 eco-bench 评测套件
 ├── skills/
-│   └── pcb-eco-agent/        # Agent Skill 定义（SKILL.md）
+│   └── pcb-eco-agent/        # Agent Skill 定义（SKILL.md，教外部 AI 直接调用 CLI）
 ├── benchmarks/
 │   └── cases/                # 3 个正常工程 + 2 个异常边界验收样例与实测记录
 ├── benchmarks/real-world-showcase/ # 零手写 eco-spec 的真实场景展示工程（24V 工业网关）
@@ -72,8 +71,8 @@ pcb-eco-agent/
 - [x] **Case 04（异常）真机验收通过**：24V 工况尝试替换 18V 耐压 `SY8113BADC` 时门禁前拦截，源 `.eprj3` SHA-256 100% 零改动
 - [x] **Case 05（异常）真机验收通过**：模拟锁定器件进入 `U1` 封装禁区（`36.1 mil < 140 mil`）后自动触发 `rollbackCommandGroup` 回滚并输出坐标级改板建议，源工程零改动
 - [x] **通用零 Spec L2 跨型号重构 + 多模态 Datasheet 提取（真机验收通过）**：无需任何手写 `eco-spec.json`，`resolveUniversalL2Input` 通过 `SCH_Netlist.getNetlist("JLCEDA")`（`pinInfoMap`）自动追踪 Buck 主控、上下分压电阻、`Vin/Vout` 轨压与锁定外设，并通过 `LIB_Device + LIB_Symbol.getGeometry` 与多模态 `eco_extract_datasheet_spec`（支持 Web 端「附手册截图」）直提任意立创 C 编号引脚与基准电压。已在自建 **18 颗器件 24V 工业 RS485 网关（无 `eco-spec.json`）** 上实测将 `TPS54331DR (8P)` 跨型号重构为国产 `SCT2430STER (C509397, 9P ESOP-8, 40V, +125℃)`：重连 7 脚（含 `Pin 7 GND` + `Pin 9 EP->GND`），重算基础库分压 `39kΩ(C23153) / 7.5kΩ(C23234)`（输出 `4.96V`，误差 `0.8%`），锁定 12 颗外设 `0 mil` 漂移，飞线 `0 -> 0`，三端 `18/18/18` 一致，`format validate` 0 错误
-- [x] **标准 MCP Server + Agent Skill**：`packages/mcp-server` 注册 **10 个**强类型 MCP 工具（`eco_diagnose_eprj3`、`eco_verify_three_way`、`eco_solve_feedback_divider`、`eco_apply_l1_costdown`、`eco_plan_and_apply_l2`、`eco_derive_variants`、`eco_inspect_live_eda`、`eco_highlight_live_canvas`、`eco_export_smt_pack`、`eco_extract_datasheet_spec`）及 `pcb-eco://vendors` 资源，同步升级 `skills/pcb-eco-agent/SKILL.md`
-- [x] **嘉立创 SMT 一键投产下单包**：通过 `pcb_ManufactureData` 静默接口一键导出原生 UTF-16LE（`FF FE` BOM）制表符分隔 `JLCPCB_BOM.csv`、`JLCPCB_CPL.csv`（mm）、`JLCPCB_Gerber.zip`、新手零门槛 FR-4 下单参数卡与直达嘉立创 PCB/SMT/商城配单 URL（支持 `pcb-eco export-smt` / MCP / Web 工作台一键触发）
+- [x] **Agent Skill + `pcb-eco` 开放命令集**：新增 `live --inspect/--highlight/--clear`、`verify`、`divider`、`diagnose --live`、`eco-l2 --live --dry-run` 等命令并配套 `skills/pcb-eco-agent/SKILL.md`，让外部 AI Agent 直接调用无需配置 MCP
+- [x] **嘉立创 SMT 一键投产下单包**：通过 `pcb_ManufactureData` 静默接口一键导出原生 UTF-16LE（`FF FE` BOM）制表符分隔 `JLCPCB_BOM.csv`、`JLCPCB_CPL.csv`（mm）、`JLCPCB_Gerber.zip`、新手零门槛 FR-4 下单参数卡与直达嘉立创 PCB/SMT/商城配单 URL（支持 `pcb-eco export-smt` / Web 工作台一键触发）
 - [x] **嘉立创EDA实时窗口直连 + 画布高亮 + 多模态视觉审计 + SSE 流式纠偏**：Web 工作台一键「直连当前 EDA 窗口」只读挂载 `嘉立创EDA(专业版)`，支持 `generateIndicatorMarkers` 画布高亮、**`DeepSeek-V4.1-Flash`（1M · 视觉 · `effort: low/high/max`）**多模态视觉 `HardwareAudit/v1` 与 Token 级 SSE 流式输出（`thought.delta` / `message.delta`）及运行中实时纠偏（Steer）
 - [x] **嘉立创EDA专业版伴侣插件（`.eext` 内嵌侧栏）+ 极简工作台**：新增 `packages/eda-extension`（打包产物 `pcb-eco-agent_v0.1.0.eext`，工作台首页支持一键下载 `GET /api/v1/eda/extension.eext`），可在嘉立创EDA顶部菜单通过 `SYS_IFrame` 直接呼出 `?embed=eda` 窄侧栏并读取画布选区（`SCH_SelectControl` / `PCB_SelectControl`）；Web 工作台默认切换为清晰「极简视图」、空画布直连自动降噪、动态上下文追问与 Markdown 排版报告
 - [x] **`eco-bench` 多厂商统一评测套件**：`pnpm bench --vendor <deterministic|all|vendor>` 已打通，确定性基线 5/5 与 DeepSeek 真机 5/5 实测均已归档至 `benchmarks/results/SUMMARY.md`
@@ -96,10 +95,10 @@ pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project
 pnpm pcb-eco eco-l2 --project benchmarks/cases/case-02-power-non-p2p-eco/project --spec benchmarks/cases/case-02-power-non-p2p-eco/eco-spec.json --simulate-collision
 # 4b) 一键导出嘉立创 SMT 投产下单包（BOM + CPL + Gerber + 下单直达 URL）
 pnpm pcb-eco export-smt --project benchmarks/cases/case-01-smt-basic-costdown/output-costdown --out-dir /tmp/smt-pack
-# 5) 一键启动 Web 双视角工作台（极简复刻视角 + 专业 ECO 审计视角）
+# 5) 一键启动 Web 双视角工作台（极简复刻视角 + 专业 ECO 审计视角 + .eext 侧栏后端）
 pnpm workbench   # 浏览器访问 http://127.0.0.1:3180
-# 6) 启动标准 Stdio MCP Server（供 Claude Code / Antigravity / 嘉立创官方 Agent 集成）
-pnpm mcp
+# 6) 查看/安装 Agent Skill 与开放 CLI 命令（供 Claude Code / Codex / Antigravity 直接调用）
+pnpm skill:install
 # 7) 运行 eco-bench 多厂商同版本基准评测（确定性基线或指定全球 10 家模型厂商）
 pnpm bench --vendor deterministic
 pnpm bench --vendor all

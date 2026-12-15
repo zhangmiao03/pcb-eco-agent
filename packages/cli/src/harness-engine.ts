@@ -2001,7 +2001,7 @@ export class PcbEcoHarnessEngine {
               id: "tool_grounded",
               title: "AgentLoop 工具证据与防死循环核对",
               status: "passed",
-              scope: [`ReAct ${loopResult.turns} 轮`, `冻结 MCP 工具调用 ${run.tools.length} 次`],
+              scope: [`ReAct ${loopResult.turns} 轮`, `确定性工具调用 ${run.tools.length} 次`],
               findings: [
                 `总消耗 ${loopResult.usage.totalTokens ?? 0} tokens${cachePct > 0 ? `（KV 缓存命中 ${cachePct}%）` : ""}，死循环干预 ${loopResult.doomLoopInterventions} 次`,
               ],
@@ -2079,8 +2079,8 @@ export class PcbEcoHarnessEngine {
         "prepare",
         "冻结工具合同与加载技能",
         run.executionMode === "llm_react_loop"
-          ? `已加载 pcb-eco-agent（冻结 ${run.frozenMcpTools.length} 项 MCP 工具），进入 ${GLOBAL_MODEL_VENDORS[run.vendor as GlobalModelVendorId].displayName} 原生 Tool-Calling ReAct 主循环`
-          : `已加载 pcb-eco-agent（冻结 ${run.frozenMcpTools.length} 项 MCP 工具），解析诉求：${run.parsedIntent.extractedSummary}`,
+          ? `已加载 pcb-eco-agent（已加载 ${run.frozenMcpTools.length} 项确定性工具），进入 ${GLOBAL_MODEL_VENDORS[run.vendor as GlobalModelVendorId].displayName} 原生 Tool-Calling ReAct 主循环`
+          : `已加载 pcb-eco-agent（已加载 ${run.frozenMcpTools.length} 项确定性工具），解析诉求：${run.parsedIntent.extractedSummary}`,
         "completed",
       );
       run.timing.prepareMs = Date.now() - startedEpoch;

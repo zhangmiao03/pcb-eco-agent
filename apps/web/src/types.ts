@@ -461,8 +461,8 @@ export interface BootstrapPayload {
   edaExtensionAvailable?: boolean;
   edaExtensionFilename?: string;
   edaExtensionDownloadUrl?: string;
-  mcpServerPath: string;
-  mcpHttpUrl?: string;
+  skillPath?: string;
+  cliEntryPath?: string;
   frozenMcpTools: string[];
   vendors: VendorInfo[];
   benchmarks: BenchmarkScorecard[];
