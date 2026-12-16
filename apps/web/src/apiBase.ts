@@ -17,6 +17,43 @@ declare global {
       };
       sys_Window?: {
         open?: (url: string) => void | Promise<void>;
+        getViewportSize?: () => { width: number; height: number };
+      };
+      sch_Event?: {
+        addMouseEventListener?: (
+          id: string,
+          eventType: "all" | string,
+          callFn: (eventType: string) => void | Promise<void>,
+          onlyOnce?: boolean,
+        ) => void;
+        removeEventListener?: (id: string) => void | Promise<boolean>;
+      };
+      pcb_Event?: {
+        addMouseEventListener?: (
+          id: string,
+          eventType: "all" | string,
+          callFn: (eventType: string) => void | Promise<void>,
+          onlyOnce?: boolean,
+        ) => void;
+        addCrossProbeSelectEventListener?: (
+          id: string,
+          callFn: (props: unknown) => void | Promise<void>,
+        ) => void;
+        addRealTimeDrcResultEventListener?: (
+          id: string,
+          eventType: "all" | string,
+          callFn: (eventType: unknown, props: unknown) => void | Promise<void>,
+        ) => void;
+        removeEventListener?: (id: string) => void | Promise<boolean>;
+      };
+      dmt_Event?: {
+        addEditorTabEventListener?: (
+          id: string,
+          eventType: "all" | "toggle" | string,
+          callFn: (eventType: string, props: unknown) => void | Promise<void>,
+          onlyOnce?: boolean,
+        ) => void;
+        removeEventListener?: (id: string) => void | Promise<boolean>;
       };
       dmt_SelectControl?: {
         getCurrentDocumentInfo?: () => Promise<{

@@ -1806,3 +1806,41 @@ td {
   border-color: var(--ink-3);
   background: #fafafa;
 }
+
+.embed-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 6px;
+  margin-left: -4px;
+  border-radius: 6px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.embed-drag-handle:hover {
+  background: #f4f4f5;
+}
+
+.embed-drag-handle.dragging {
+  cursor: grabbing;
+  background: #e4e4e7;
+}
+
+.live-drc-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--danger-border);
+  border-radius: 10px;
+  background: var(--danger-soft);
+  font-size: 11.5px;
+  color: var(--ink-1);
+}

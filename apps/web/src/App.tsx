@@ -3,10 +3,14 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Cpu,
   Download,
   ExternalLink,
   GitBranch,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
@@ -97,7 +101,19 @@ export function App() {
   const [liveSelectedParts, setLiveSelectedParts] = useState<
     Array<{ designator: string; name?: string; lcscId?: string }>
   >([]);
+  const [liveDrcItems, setLiveDrcItems] = useState<Array<{ title: string; detail?: string }>>([]);
+  const [panelWide, setPanelWide] = useState(false);
+  const [isDraggingPanel, setIsDraggingPanel] = useState(false);
+  const [splitActive, setSplitActive] = useState(false);
+  const [raytracing, setRaytracing] = useState(false);
+  const [raytracePreview, setRaytracePreview] = useState<{
+    available: boolean;
+    dataUrl?: string;
+    reason?: string;
+    capturedAt?: string;
+  } | null>(null);
   const liveSelKeyRef = useRef("");
+  const panelRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
 
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -251,8 +267,12 @@ export function App() {
     if (typeof window === "undefined" || !window.eda?.dmt_SelectControl) return;
 
     let cancelled = false;
+    let debounceTimer: number | null = null;
+    let inFlight = false;
+
     const syncSelected = async () => {
-      if (cancelled || document.hidden) return;
+      if (cancelled || document.hidden || inFlight) return;
+      inFlight = true;
       try {
         const doc = await window.eda?.dmt_SelectControl?.getCurrentDocumentInfo?.();
         const rawList =
@@ -302,19 +322,58 @@ export function App() {
           if (!cancelled) setLiveSelectedParts(next);
         }
       } catch {
-        // read-only polling never interrupts user interaction
+        // read-only event handler never interrupts user interaction
+      } finally {
+        inFlight = false;
       }
     };
 
+    const scheduleSync = () => {
+      if (cancelled || busy) return;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void syncSelected();
+      }, 180);
+    };
+
     void syncSelected();
-    const timer = window.setInterval(() => {
-      if (!busy) void syncSelected();
-    }, 1500);
-    window.addEventListener("focus", syncSelected);
+
+    try {
+      window.eda?.pcb_Event?.addCrossProbeSelectEventListener?.("pcb_eco_cross_sel", scheduleSync);
+      window.eda?.sch_Event?.addMouseEventListener?.("pcb_eco_sch_sel", "all", scheduleSync, false);
+      window.eda?.pcb_Event?.addMouseEventListener?.("pcb_eco_pcb_sel", "all", scheduleSync, false);
+      window.eda?.dmt_Event?.addEditorTabEventListener?.("pcb_eco_tab_sel", "toggle", scheduleSync, false);
+      window.eda?.pcb_Event?.addRealTimeDrcResultEventListener?.("pcb_eco_rt_drc", "all", (_evt, props) => {
+        if (cancelled) return;
+        const list = Array.isArray(props) ? props : [];
+        const parsed = list.slice(0, 4).map((d) => {
+          const obj = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
+          return {
+            title: String(obj.ruleName ?? obj.type ?? obj.message ?? "实时 DRC 告警"),
+            detail: obj.netName ? `网络 ${String(obj.netName)}` : undefined,
+          };
+        });
+        setLiveDrcItems(parsed);
+      });
+    } catch {
+      // ignore if host environment does not support optional event listeners
+    }
+
+    window.addEventListener("focus", scheduleSync);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", syncSelected);
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      window.removeEventListener("focus", scheduleSync);
+      try {
+        void window.eda?.pcb_Event?.removeEventListener?.("pcb_eco_cross_sel");
+        void window.eda?.sch_Event?.removeEventListener?.("pcb_eco_sch_sel");
+        void window.eda?.pcb_Event?.removeEventListener?.("pcb_eco_pcb_sel");
+        void window.eda?.dmt_Event?.removeEventListener?.("pcb_eco_tab_sel");
+        void window.eda?.pcb_Event?.removeEventListener?.("pcb_eco_rt_drc");
+      } catch {
+        // ignore cleanup errors
+      }
     };
   }, [initialQuery.embedMode, busy]);
 
@@ -732,6 +791,135 @@ export function App() {
     }
   }
 
+  function getCurrentPanelRect(): { x: number; y: number; width: number; height: number } {
+    if (panelRectRef.current) return panelRectRef.current;
+    const vp = window.eda?.sys_Window?.getViewportSize?.();
+    const width = panelWide ? 620 : 420;
+    const height = vp?.height ? Math.max(520, Math.min(760, vp.height - 96)) : 680;
+    let init = {
+      x: vp?.width ? Math.max(16, vp.width - width - 16) : 16,
+      y: 64,
+      width,
+      height,
+    };
+    try {
+      const raw = window.localStorage.getItem("pcb_eco_panel_rect");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<typeof init>;
+        if (typeof parsed.x === "number" && parsed.x < 10_000) {
+          init = {
+            x: parsed.x,
+            y: typeof parsed.y === "number" ? parsed.y : init.y,
+            width: typeof parsed.width === "number" ? parsed.width : init.width,
+            height: typeof parsed.height === "number" ? parsed.height : init.height,
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    panelRectRef.current = init;
+    return init;
+  }
+
+  function applyPanelRect(next: { x: number; y: number; width: number; height: number }) {
+    panelRectRef.current = next;
+    try {
+      window.localStorage.setItem("pcb_eco_panel_rect", JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    void window.eda?.sys_IFrame
+      ?.modifyIFrame?.("pcb-eco-agent-panel", next)
+      .catch(() => false);
+  }
+
+  function startPanelDrag(e: React.PointerEvent<HTMLDivElement>) {
+    if (!canModifyHostIFrame || e.button !== 0) return;
+    e.preventDefault();
+    const startRect = getCurrentPanelRect();
+    const startScreenX = e.screenX;
+    const startScreenY = e.screenY;
+    const vp = window.eda?.sys_Window?.getViewportSize?.();
+    const maxX = vp?.width ? Math.max(24, vp.width - 140) : 2000;
+    const maxY = vp?.height ? Math.max(64, vp.height - 90) : 1200;
+
+    setIsDraggingPanel(true);
+    let rafId = 0;
+    let pending = startRect;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.screenX - startScreenX;
+      const dy = ev.screenY - startScreenY;
+      pending = {
+        ...startRect,
+        x: Math.round(Math.max(8, Math.min(maxX, startRect.x + dx))),
+        y: Math.round(Math.max(32, Math.min(maxY, startRect.y + dy))),
+      };
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          applyPanelRect(pending);
+        });
+      }
+    };
+
+    const onUp = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      applyPanelRect(pending);
+      setIsDraggingPanel(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  async function handleToggleSplitScreen() {
+    const nextMode = splitActive ? "merge" : "split";
+    try {
+      const resp = await fetch(apiUrl("/api/v1/eda/split-screen"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          mode: nextMode,
+        }),
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { result?: { splitActive?: boolean } };
+      setSplitActive(Boolean(data.result?.splitActive));
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  async function handleCaptureRayTracer() {
+    setRaytracing(true);
+    try {
+      const resp = await fetch(apiUrl("/api/v1/eda/raytracer-preview"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+        }),
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        result?: { available: boolean; dataUrl?: string; reason?: string; capturedAt?: string };
+      };
+      if (data.result) setRaytracePreview(data.result);
+    } finally {
+      setRaytracing(false);
+    }
+  }
+
   async function handleSteerRun(
     runId: string,
     instruction: string,
@@ -848,21 +1036,54 @@ export function App() {
             >
               换国产替代
             </button>
+              <button
+                type="button"
+                className="live-sel-btn"
+                disabled={highlighting}
+                onClick={() =>
+                  void handleHighlightLiveCanvas(
+                    liveSelectedParts.map((p) => ({
+                      designator: p.designator,
+                      level: "warn" as const,
+                    })),
+                    "schematic",
+                  )
+                }
+              >
+                高亮
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null;
+
+  const liveDrcStrip =
+    embedMode && liveDrcItems.length > 0 ? (
+      <div className="center-col">
+        <div className="live-drc-strip">
+          <div style={{ fontWeight: 600 }}>
+            ⚠️ 实时 DRC 检出 {liveDrcItems.length} 项违规：{liveDrcItems[0]?.title}
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
             <button
               type="button"
               className="live-sel-btn"
-              disabled={highlighting}
-              onClick={() =>
-                void handleHighlightLiveCanvas(
-                  liveSelectedParts.map((p) => ({
-                    designator: p.designator,
-                    level: "warn" as const,
-                  })),
-                  "schematic",
-                )
-              }
+              disabled={busy}
+              onClick={() => {
+                const summary = liveDrcItems.map((d) => `${d.title}${d.detail ? `(${d.detail})` : ""}`).join("；");
+                void startOrSendPrompt({
+                  text: `刚在嘉立创实时 DRC 触发以下违规：${summary}。请结合当前工程的 DFM 工艺标准与封装间距分析原因并给出修复建议。`,
+                });
+              }}
             >
-              高亮
+              AI 诊断修复
+            </button>
+            <button
+              type="button"
+              className="live-sel-btn"
+              onClick={() => setLiveDrcItems([])}
+            >
+              忽略
             </button>
           </div>
         </div>
@@ -990,68 +1211,104 @@ export function App() {
       <main className="chat-surface">
         {embedMode && (
           <header className="embed-topbar">
-            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-              <div className="brand-mark" style={{ width: 22, height: 22, borderRadius: 6 }}>
-                <Cpu size={13} />
+            <div
+              className={canModifyHostIFrame ? `embed-drag-handle ${isDraggingPanel ? "dragging" : ""}` : ""}
+              style={!canModifyHostIFrame ? { display: "flex", alignItems: "center", gap: 6, minWidth: 0 } : undefined}
+              onPointerDown={startPanelDrag}
+              title={canModifyHostIFrame ? "按住实时平滑拖动浮窗位置" : "PCB ECO Agent"}
+            >
+              {canModifyHostIFrame && <GripHorizontal size={13} color="var(--ink-3)" />}
+              <div className="brand-mark" style={{ width: 20, height: 20, borderRadius: 6 }}>
+                <Cpu size={12} />
               </div>
-              <strong style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>PCB ECO Agent</strong>
+              <strong style={{ fontSize: 12, whiteSpace: "nowrap" }}>PCB ECO</strong>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
               <button
                 type="button"
                 className="c-chip"
-                style={{ height: 26, padding: "0 7px", fontSize: 11 }}
+                style={{ height: 24, padding: "0 6px", fontSize: 10.5 }}
                 onClick={handleNewTask}
               >
-                <Plus size={12} />
+                <Plus size={11} />
                 新建
               </button>
               {liveEdaStatus?.preferredUserSessionId && (
-                <button
-                  type="button"
-                  className="c-chip"
-                  style={{ height: 26, padding: "0 7px", fontSize: 11 }}
-                  disabled={attachingLiveEda}
-                  onClick={() => void handleAttachLiveEda()}
-                >
-                  <RefreshCw size={11} className={attachingLiveEda ? "spin" : undefined} />
-                  {attachingLiveEda ? "同步" : "同步"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="c-chip"
+                    style={{ height: 24, padding: "0 6px", fontSize: 10.5 }}
+                    disabled={attachingLiveEda}
+                    onClick={() => void handleAttachLiveEda()}
+                    title="重扫当前嘉立创窗口 BOM 与 DFM"
+                  >
+                    <RefreshCw size={10.5} className={attachingLiveEda ? "spin" : undefined} />
+                    同步
+                  </button>
+                  <button
+                    type="button"
+                    className={`c-chip ${splitActive ? "active" : ""}`}
+                    style={{ height: 24, padding: "0 6px", fontSize: 10.5 }}
+                    onClick={() => void handleToggleSplitScreen()}
+                    title={splitActive ? "合并分屏" : "一键左右分屏对照原理图与 PCB"}
+                  >
+                    <Columns2 size={10.5} />
+                    分屏
+                  </button>
+                </>
               )}
               {artifacts.length > 0 && (
                 <button
                   type="button"
                   className={`c-chip ${docOpen ? "active" : ""}`}
-                  style={{ height: 26, padding: "0 7px", fontSize: 11 }}
+                  style={{ height: 24, padding: "0 6px", fontSize: 10.5 }}
                   onClick={() => setDocOpen((v) => !v)}
                 >
-                  产物 ({artifacts.length})
+                  产物({artifacts.length})
                 </button>
               )}
               {canModifyHostIFrame && (
-                <button
-                  type="button"
-                  className="c-chip"
-                  style={{ height: 26, padding: "0 7px", fontSize: 11 }}
-                  title={dockSide === "right" ? "一键贴左停靠（免拖动）" : "一键贴右停靠（免拖动）"}
-                  onClick={() => {
-                    const nextSide = dockSide === "right" ? "left" : "right";
-                    setDockSide(nextSide);
-                    void window.eda?.sys_IFrame
-                      ?.modifyIFrame?.("pcb-eco-agent-panel", {
-                        x: nextSide === "left" ? 16 : 99999,
-                        y: 64,
-                      })
-                      .catch(() => false);
-                  }}
-                >
-                  {dockSide === "right" ? "靠左" : "靠右"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="c-chip"
+                    style={{ height: 24, padding: "0 6px", fontSize: 10.5 }}
+                    title={dockSide === "right" ? "基于视口尺寸精确贴左" : "基于视口尺寸精确贴右"}
+                    onClick={() => {
+                      const nextSide = dockSide === "right" ? "left" : "right";
+                      setDockSide(nextSide);
+                      const cur = getCurrentPanelRect();
+                      const vp = window.eda?.sys_Window?.getViewportSize?.();
+                      const x = nextSide === "left" ? 16 : vp?.width ? Math.max(16, vp.width - cur.width - 16) : 16;
+                      applyPanelRect({ ...cur, x, y: 64 });
+                    }}
+                  >
+                    {dockSide === "right" ? "贴左" : "贴右"}
+                  </button>
+                  <button
+                    type="button"
+                    className="c-chip"
+                    style={{ height: 24, padding: "0 5px", fontSize: 10.5 }}
+                    title={panelWide ? "切换窄侧栏 (420px)" : "展开宽栏对照 (620px)"}
+                    onClick={() => {
+                      const nextWide = !panelWide;
+                      setPanelWide(nextWide);
+                      const cur = getCurrentPanelRect();
+                      const width = nextWide ? 620 : 420;
+                      const vp = window.eda?.sys_Window?.getViewportSize?.();
+                      const maxX = vp?.width ? Math.max(16, vp.width - width - 16) : cur.x;
+                      applyPanelRect({ ...cur, width, x: Math.min(cur.x, maxX) });
+                    }}
+                  >
+                    {panelWide ? <Minimize2 size={10.5} /> : <Maximize2 size={10.5} />}
+                  </button>
+                </>
               )}
               <button
                 type="button"
                 className="c-chip"
-                style={{ height: 26, padding: "0 7px", fontSize: 11 }}
+                style={{ height: 24, padding: "0 6px", fontSize: 10.5 }}
                 title="在系统浏览器独立窗口打开（120Hz 原生拖动）"
                 onClick={() => {
                   const base = getApiBase() || window.location.origin;
@@ -1063,8 +1320,8 @@ export function App() {
                   }
                 }}
               >
-                <ExternalLink size={11} />
-                独立窗
+                <ExternalLink size={10.5} />
+                独立
               </button>
             </div>
           </header>
@@ -1112,6 +1369,7 @@ export function App() {
                 </div>
               )}
 
+              {liveDrcStrip}
               {liveSelectionStrip}
 
               <ComposerDock
@@ -1316,6 +1574,7 @@ export function App() {
             </div>
 
             <div className="composer-dock">
+              {liveDrcStrip}
               {liveSelectionStrip}
               {(isLiveEmptyCanvas || contextualFollowups.length > 0) && (
                 <div className="center-col">
@@ -1345,7 +1604,6 @@ export function App() {
                   </div>
                 </div>
               )}
-              {liveSelectionStrip}
 
               <ComposerDock
                 prompt={prompt}
@@ -1420,6 +1678,9 @@ export function App() {
           onLocateDesignator={(des) => void handleLocateLiveDesignator(des)}
           onTriggerJlcOrder={(mode) => void handleTriggerJlcOrder(mode)}
           orderingJlc={orderingJlc}
+          onCaptureRayTracer={() => void handleCaptureRayTracer()}
+          raytracing={raytracing}
+          raytracePreview={raytracePreview}
         />
       )}
     </div>

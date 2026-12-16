@@ -26,6 +26,7 @@ import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
   auditProjectDfm,
   captureLiveCanvasPreview,
+  captureLiveRayTracerImage,
   clearLiveGuiHighlights,
   enrichBomParts,
   executeL1EcoApply,
@@ -37,6 +38,7 @@ import {
   quoteBomReplacementDelta,
   readEprj3Project,
   searchJlcCatalog,
+  toggleLiveSplitScreen,
   triggerLiveJlcOrder,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
@@ -1095,6 +1097,26 @@ export async function startWorkbenchServer(options: {
           sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
           mode,
           openInEda: body.openInEda === true,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/split-screen") {
+        const body = await readJsonBody(req);
+        const mode = body.mode === "merge" ? "merge" : "split";
+        const result = await toggleLiveSplitScreen({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          mode,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/raytracer-preview") {
+        const body = await readJsonBody(req);
+        const result = await captureLiveRayTracerImage({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
         });
         sendJson(res, 200, { result });
         return;

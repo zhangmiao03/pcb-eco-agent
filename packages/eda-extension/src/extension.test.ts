@@ -89,12 +89,24 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
             return true;
           },
           openPcb3DPreview: async () => true,
+          openDocument: async (uuid: string) => `tab-${uuid}`,
+          waitForDocumentReady: async () => true,
+          createSplitScreen: async () => ({ sourceSplitScreenId: "s1", newSplitScreenId: "s2" }),
+          mergeAllDocumentFromSplitScreen: async () => true,
+          getSplitScreenTree: async () => ({ s1: {} }),
+        },
+        dmt_Schematic: {
+          getAllSchematicsInfo: async () => [{ page: [{ uuid: "sch1", name: "P1" }] }],
+        },
+        dmt_Board: {
+          getAllBoardsInfo: async () => [{ pcb: { uuid: "pcb1", name: "PCB1" } }],
         },
         pcb_ManufactureData: {
           getSmtComponentsOrderUrl: async () => "https://jlcpcb.com/smt-order-demo",
         },
         sys_Window: {
           open: async () => {},
+          getViewportSize: () => ({ width: 1440, height: 900 }),
         },
         sys_Dialog: {
           showInformationMessage: () => {},
@@ -115,6 +127,8 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
     expect(closeCalls).toEqual(["pcb-eco-agent-panel"]);
     expect(openCalls.length).toBe(1);
     expect(openCalls[0][0]).toBe("/iframe/index.html");
+    expect((openCalls[0][4] as { x?: number }).x).toBe(1004);
+    expect(JSON.parse(store.get("pcb_eco_panel_rect") ?? "{}").x).toBe(1004);
 
     const saved = JSON.parse(store.get("pcb_eco_selected") ?? "{}") as { designators?: string[] };
     expect(saved.designators).toEqual(["U1"]);
@@ -123,5 +137,6 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
     expect(markerCleared).toBe(true);
     await expect(exported.openJlcSmtOrder()).resolves.toBeUndefined();
     await expect(exported.openPcb3dView()).resolves.toBeUndefined();
+    await expect(exported.toggleSplitCompare()).resolves.toBeUndefined();
   });
 });

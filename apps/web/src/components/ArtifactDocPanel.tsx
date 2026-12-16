@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiUrl } from "../apiBase";
 import {
   ArrowLeft,
+  Box,
   Calculator,
   Crosshair,
   Download,
@@ -54,6 +55,14 @@ interface Props {
   onLocateDesignator?: (designator: string) => void;
   onTriggerJlcOrder?: (mode: "smt" | "components" | "pcb") => void;
   orderingJlc?: boolean;
+  onCaptureRayTracer?: () => void;
+  raytracing?: boolean;
+  raytracePreview?: {
+    available: boolean;
+    dataUrl?: string;
+    reason?: string;
+    capturedAt?: string;
+  } | null;
 }
 
 type PanelTab = "overview" | "bom" | "dfm" | "circuit" | "visual" | "smt" | "report";
@@ -181,6 +190,9 @@ export function ArtifactDocPanel({
   onLocateDesignator,
   onTriggerJlcOrder,
   orderingJlc,
+  onCaptureRayTracer,
+  raytracing,
+  raytracePreview,
 }: Props) {
   const [width, setWidth] = useState<number>(500);
   const [fullscreen, setFullscreen] = useState(false);
@@ -538,6 +550,45 @@ export function ArtifactDocPanel({
                     查看 DFM 详情 ›
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* 3D RayTracer PCB Preview Card */}
+            {liveEdaConnected && onCaptureRayTracer && (
+              <div className="panel" style={{ background: "#fafafa" }}>
+                <div className="panel-header">
+                  <h4 className="panel-title">
+                    <Box size={14} />
+                    3D 光追实体对照预览
+                  </h4>
+                  <button
+                    type="button"
+                    className="plan-btn"
+                    style={{ fontSize: 11.5, padding: "4px 10px" }}
+                    disabled={raytracing}
+                    onClick={onCaptureRayTracer}
+                  >
+                    {raytracing ? "渲染截取中..." : raytracePreview?.dataUrl ? "重新截取 3D 实体" : "导出 3D 光追实体图"}
+                  </button>
+                </div>
+                {raytracePreview?.dataUrl ? (
+                  <div className="panel-body">
+                    <img
+                      src={raytracePreview.dataUrl}
+                      alt="嘉立创 PCB 3D 光追预览"
+                      style={{
+                        width: "100%",
+                        borderRadius: 8,
+                        border: "1px solid var(--border-light)",
+                        display: "block",
+                      }}
+                    />
+                  </div>
+                ) : raytracePreview && !raytracePreview.available ? (
+                  <div className="panel-body" style={{ fontSize: 12, color: "var(--warn)" }}>
+                    {raytracePreview.reason ?? "当前 3D 光追首帧未就绪，请先打开 PCB 3D 预览后再导出。"}
+                  </div>
+                ) : null}
               </div>
             )}
 

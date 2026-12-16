@@ -1171,3 +1171,157 @@ export async function triggerLiveJlcOrder(options: {
     openedInEda: Boolean(res.value?.openedInEda),
   };
 }
+
+export interface LiveSplitScreenResult {
+  sessionId: string;
+  mode: "split" | "merge";
+  splitActive: boolean;
+  schematicName?: string;
+  pcbName?: string;
+}
+
+/**
+ * Toggle horizontal split-screen between Schematic and PCB in live JLCEDA Pro (`createSplitScreen` / `mergeAllDocumentFromSplitScreen`).
+ */
+export async function toggleLiveSplitScreen(options: {
+  sessionId?: string;
+  mode?: "split" | "merge";
+  client?: LcedaCliClient;
+} = {}): Promise<LiveSplitScreenResult> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接");
+  }
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) {
+    throw new Error("未检测到可分屏的嘉立创EDA实时窗口");
+  }
+  const mode = options.mode === "merge" ? "merge" : "split";
+
+  const res = await client.invoke<Omit<LiveSplitScreenResult, "sessionId">>({
+    sessionId,
+    timeoutMs: 30_000,
+    args: { mode },
+    code: `
+      const { mode } = __CLI__.args;
+      if (mode === "merge") {
+        await eda.dmt_EditorControl.mergeAllDocumentFromSplitScreen().catch(() => false);
+        return { mode: "merge", splitActive: false };
+      }
+      await eda.dmt_EditorControl.mergeAllDocumentFromSplitScreen().catch(() => false);
+      const schs = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+      const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+      const schPage = schs[0]?.page?.[0];
+      const pcb = boards.find((b) => b.pcb?.uuid)?.pcb;
+      if (!schPage?.uuid || !pcb?.uuid) {
+        throw new Error("当前工程需要同时具备原理图和 PCB 才能开启左右分屏对照");
+      }
+      const schTabId = await eda.dmt_EditorControl.openDocument(schPage.uuid);
+      if (schTabId) await eda.dmt_EditorControl.waitForDocumentReady(schTabId, 15000).catch(() => false);
+      const pcbTabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
+      if (!pcbTabId) throw new Error("无法打开 PCB 文档以创建分屏");
+      await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 15000).catch(() => false);
+
+      const splitRes = await eda.dmt_EditorControl.createSplitScreen("horizontal", pcbTabId).catch(() => null);
+      return {
+        mode: "split",
+        splitActive: Boolean(splitRes?.newSplitScreenId),
+        schematicName: schPage.name || "P1",
+        pcbName: pcb.name || "PCB1",
+      };
+    `,
+  });
+
+  if (!res.ok || !res.value) {
+    throw new Error(`分屏控制失败：${res.error?.message ?? JSON.stringify(res.error)}`);
+  }
+  return { sessionId, ...res.value };
+}
+
+export interface LiveRayTracerPreviewResult {
+  sessionId: string;
+  available: boolean;
+  mimeType?: string;
+  byteLength?: number;
+  base64?: string;
+  dataUrl?: string;
+  capturedAt: string;
+  reason?: string;
+}
+
+/**
+ * Initialize JLCEDA PCB RayTracerEngine and capture a photorealistic 3D PNG preview if available.
+ */
+export async function captureLiveRayTracerImage(options: {
+  sessionId?: string;
+  waitMs?: number;
+  client?: LcedaCliClient;
+} = {}): Promise<LiveRayTracerPreviewResult> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接");
+  }
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) {
+    throw new Error("未检测到可渲染的嘉立创EDA实时窗口");
+  }
+  const waitMs = Math.max(400, Math.min(options.waitMs ?? 1200, 5000));
+
+  const res = await client.invoke<Omit<LiveRayTracerPreviewResult, "sessionId">>({
+    sessionId,
+    timeoutMs: 30_000,
+    args: { waitMs },
+    code: `
+      const { waitMs } = __CLI__.args;
+      const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+      const pcb = boards.find((b) => b.pcb?.uuid)?.pcb;
+      if (!pcb?.uuid) {
+        return {
+          available: false,
+          capturedAt: new Date().toISOString(),
+          reason: "当前工程暂无 PCB 文档，无法执行 3D 光追渲染",
+        };
+      }
+      const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid).catch(() => null);
+      if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+      await eda.pcb_RayTracerEngine.init().catch(() => false);
+      await new Promise((r) => eda.sys_Timer.setTimeoutTimer("rt-wait-" + Math.random(), waitMs, r));
+      const blob = await eda.pcb_RayTracerEngine.exportImage().catch(() => null);
+      if (!blob || !blob.size) {
+        return {
+          available: false,
+          capturedAt: new Date().toISOString(),
+          reason: "光追首帧尚未就绪（可先点击菜单打开 3D 预览后再导出）",
+        };
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      const mimeType = blob.type || "image/png";
+      const base64 = btoa(bin);
+      return {
+        available: true,
+        mimeType,
+        byteLength: bytes.length,
+        base64,
+        dataUrl: "data:" + mimeType + ";base64," + base64,
+        capturedAt: new Date().toISOString(),
+      };
+    `,
+  });
+
+  if (!res.ok || !res.value) {
+    return {
+      sessionId,
+      available: false,
+      capturedAt: new Date().toISOString(),
+      reason: res.error?.message ?? "3D 光追预览导出失败",
+    };
+  }
+  return { sessionId, ...res.value };
+}

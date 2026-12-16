@@ -43,6 +43,20 @@ declare const eda: {
   dmt_EditorControl?: {
     removeIndicatorMarkers?: (ids?: string[], tabId?: string) => Promise<boolean>;
     openPcb3DPreview?: () => Promise<boolean>;
+    openDocument?: (uuid: string) => Promise<string | undefined>;
+    waitForDocumentReady?: (tabId: string, timeoutMs?: number) => Promise<boolean>;
+    createSplitScreen?: (
+      splitScreenType: "horizontal" | "vertical",
+      tabId: string,
+    ) => Promise<{ sourceSplitScreenId?: string; newSplitScreenId?: string } | undefined>;
+    mergeAllDocumentFromSplitScreen?: () => Promise<boolean>;
+    getSplitScreenTree?: () => Promise<unknown>;
+  };
+  dmt_Schematic?: {
+    getAllSchematicsInfo?: () => Promise<Array<{ page?: Array<{ uuid: string; name?: string }> }>>;
+  };
+  dmt_Board?: {
+    getAllBoardsInfo?: () => Promise<Array<{ pcb?: { uuid: string; name?: string } }>>;
   };
   pcb_ManufactureData?: {
     getSmtComponentsOrderUrl?: () => Promise<string | undefined>;
@@ -53,12 +67,14 @@ declare const eda: {
   };
   sys_Window?: {
     open?: (url: string) => void | Promise<void>;
+    getViewportSize?: () => { width: number; height: number };
   };
 };
 
 const PANEL_ID = "pcb-eco-agent-panel";
 const PANEL_HTML = "/iframe/index.html";
 const SELECTION_STORAGE_KEY = "pcb_eco_selected";
+const PANEL_RECT_STORAGE_KEY = "pcb_eco_panel_rect";
 
 function extractDesignator(primitive: Record<string, unknown> | undefined): string | undefined {
   if (!primitive) return undefined;
@@ -94,19 +110,27 @@ function saveSelectedDesignators(designators: string[]): void {
 }
 
 async function openPanelDialog(): Promise<void> {
-  await eda.sys_IFrame?.openIFrame?.(PANEL_HTML, 410, 680, PANEL_ID, {
+  const vp = eda.sys_Window?.getViewportSize?.();
+  const width = 420;
+  const height = vp?.height ? Math.max(520, Math.min(760, vp.height - 96)) : 680;
+  const x = vp?.width ? Math.max(16, vp.width - width - 16) : 16;
+  const y = 64;
+  try {
+    const store = (globalThis as { localStorage?: Storage }).localStorage;
+    store?.setItem(PANEL_RECT_STORAGE_KEY, JSON.stringify({ x, y, width, height }));
+  } catch {
+    // ignore storage errors
+  }
+
+  await eda.sys_IFrame?.openIFrame?.(PANEL_HTML, width, height, PANEL_ID, {
     title: "PCB ECO Agent · 供应链齐套与改图助手",
     minimizeButton: true,
     maximizeButton: true,
     minimizeStyle: "constricted",
     grayscaleMask: false,
+    x,
+    y,
   });
-  await eda.sys_IFrame
-    ?.modifyIFrame?.(PANEL_ID, {
-      x: 99999,
-      y: 64,
-    })
-    .catch(() => false);
 }
 
 export function activate(_status?: string, _arg?: string): void {
@@ -161,10 +185,37 @@ export async function openPcb3dView(): Promise<void> {
   await eda.dmt_EditorControl?.openPcb3DPreview?.().catch(() => false);
 }
 
+export async function toggleSplitCompare(): Promise<void> {
+  const tree = await eda.dmt_EditorControl?.getSplitScreenTree?.().catch(() => null);
+  const splitKeys = tree && typeof tree === "object" ? Object.keys(tree) : [];
+  if (splitKeys.length > 1) {
+    await eda.dmt_EditorControl?.mergeAllDocumentFromSplitScreen?.().catch(() => false);
+    return;
+  }
+  const schs = (await eda.dmt_Schematic?.getAllSchematicsInfo?.().catch(() => [])) || [];
+  const boards = (await eda.dmt_Board?.getAllBoardsInfo?.().catch(() => [])) || [];
+  const schPage = schs[0]?.page?.[0];
+  const pcb = boards.find((b) => b.pcb?.uuid)?.pcb;
+  if (!schPage?.uuid || !pcb?.uuid) {
+    await eda.sys_Dialog?.showInformationMessage?.(
+      "需要同时包含原理图和 PCB 的工程才能启用左右分屏对照。",
+      "PCB ECO Agent",
+    );
+    return;
+  }
+  const schTab = await eda.dmt_EditorControl?.openDocument?.(schPage.uuid).catch(() => undefined);
+  if (schTab) await eda.dmt_EditorControl?.waitForDocumentReady?.(schTab, 12000).catch(() => false);
+  const pcbTab = await eda.dmt_EditorControl?.openDocument?.(pcb.uuid).catch(() => undefined);
+  if (pcbTab) {
+    await eda.dmt_EditorControl?.waitForDocumentReady?.(pcbTab, 12000).catch(() => false);
+    await eda.dmt_EditorControl?.createSplitScreen?.("horizontal", pcbTab).catch(() => undefined);
+  }
+}
+
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.3（嘉立创EDA AI 生态热身赛）",
+      "PCB ECO Agent v0.1.4（嘉立创EDA AI 生态热身赛）",
       "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
       "",
       "使用前提：",

@@ -1,6 +1,6 @@
 {
   "name": "@pcb-eco/eda-extension",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "JLCEDA Pro (.eext) lightweight companion sidebar extension for PCB ECO Agent",
