@@ -29,10 +29,12 @@ import {
   formatCatalogSearchMarkdown,
   formatL2EcoMarkdown,
   formatMultiVariantMarkdown,
+  formatPriceDeltaMarkdown,
   highlightLiveGuiComponents,
   inspectLiveGuiSession,
   parseEdaDocStream,
   parseLiveEdaSessionId,
+  quoteBomReplacementDelta,
   readEprj3Project,
   resolveUniversalL2Input,
   searchJlcCatalog,
@@ -54,6 +56,7 @@ Usage:
   pcb-eco diagnose   (--project <eprj3-dir-or-file> | --live | --live-session <id>) [options]
   pcb-eco dfm        (--project <eprj3-dir-or-file> | --live | --live-session <id>) [--json]
   pcb-eco search     --query <keywords> [--footprint <pkg>] [--basic] [--live] [--json]
+  pcb-eco quote      --project <eprj3-dir-or-file> [--live] [--json]
   pcb-eco topology   --project <eprj3-dir-or-file> [--designator <refdes>] [--json]
   pcb-eco verify     (--project <eprj3-dir-or-file> | --live | --live-session <id>) [--base <dir>] [--locked U1,U2] [--json]
   pcb-eco divider    --vout <volts> --vref <volts> [--footprint 0603] [--max-error 1] [--json]
@@ -710,6 +713,26 @@ async function runTopology(flags: Record<string, string | boolean>): Promise<voi
   process.stdout.write(output);
 }
 
+async function runQuote(flags: Record<string, string | boolean>): Promise<void> {
+  const projectArg = typeof flags.project === "string" ? flags.project : undefined;
+  if (!projectArg) {
+    throw new Error("quote requires --project <eprj3-dir-or-file>");
+  }
+  const live = Boolean(flags.live);
+  const parsed = readEprj3Project(projectArg);
+  const { parts, resolverMode } = await enrichBomParts(parsed.bomParts, { live });
+  const diag = diagnoseBom(parts, {
+    projectPath: parsed.projectDir,
+    target: "smt-costdown",
+    resolverMode,
+  });
+  const quoteReport = await quoteBomReplacementDelta(diag.items, { live });
+  const output = flags.json
+    ? JSON.stringify(quoteReport, null, 2) + "\n"
+    : formatPriceDeltaMarkdown(quoteReport) + "\n";
+  process.stdout.write(output);
+}
+
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
   const { command, flags } = parseFlags(argv);
   if (!command || command === "-h" || command === "--help" || flags.h || flags.help) {
@@ -726,6 +749,10 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   }
   if (command === "search") {
     await runSearch(flags);
+    return;
+  }
+  if (command === "quote") {
+    await runQuote(flags);
     return;
   }
   if (command === "topology") {

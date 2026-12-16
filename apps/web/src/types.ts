@@ -350,6 +350,68 @@ export interface SmtPackArtifactPayload {
   }>;
 }
 
+export interface JlcPriceTier {
+  minQty: number;
+  maxQty: number;
+  unitPriceUsd: number;
+  unitPriceCny: number;
+}
+
+export interface JlcPartPriceQuote {
+  lcscId: string;
+  model?: string;
+  brand?: string;
+  footprint?: string;
+  libraryType: "Basic Part" | "Preferred Extended" | "Extended Part" | "Unknown";
+  preferredExtended: boolean;
+  stockCount?: number;
+  priceTiers: JlcPriceTier[];
+  unitPrice1Usd?: number;
+  unitPrice1Cny?: number;
+  lcscUrl?: string;
+  source: "live-jlcpcb" | "disk-cache";
+  fetchedAtMs: number;
+}
+
+export interface BomReplacementDiffRow {
+  designator: string;
+  fromLcscId?: string;
+  toLcscId?: string;
+  fromName: string;
+  toName?: string;
+  footprint?: string;
+  action: string;
+  oldQuote?: JlcPartPriceQuote;
+  newQuote?: JlcPartPriceQuote;
+  unitDeltaCny?: number;
+  unitDeltaPct?: number;
+  feederFeeDeltaCny: number;
+  stockSummary: string;
+  diffBadges: string[];
+}
+
+export interface BoardCostBucket {
+  oldPartsCny: number;
+  newPartsCny: number;
+  oldFeederCny: number;
+  newFeederCny: number;
+  totalSavedCny: number;
+}
+
+export interface BomPriceDeltaReport {
+  fxRateUsdToCny: number;
+  pricedSkuCount: number;
+  requestedSkuCount: number;
+  liveQueried: boolean;
+  cacheHits: number;
+  totals: {
+    qty1: BoardCostBucket;
+    qty5: BoardCostBucket;
+    qty50: BoardCostBucket;
+  };
+  rows: BomReplacementDiffRow[];
+}
+
 export interface DfmAuditFinding {
   ruleId: string;
   title: string;

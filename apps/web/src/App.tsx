@@ -136,6 +136,7 @@ export function App() {
   const [highlighting, setHighlighting] = useState(false);
   const [highlightMessage, setHighlightMessage] = useState<string | null>(null);
   const [exportingSmt, setExportingSmt] = useState(false);
+  const [orderingJlc, setOrderingJlc] = useState(false);
   const [busy, setBusy] = useState(false);
   const [resolvingApproval, setResolvingApproval] = useState(false);
   const [datasheetImage, setDatasheetImage] = useState<DatasheetImagePayload | null>(null);
@@ -143,6 +144,7 @@ export function App() {
   const sseRef = useRef<EventSource | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const autoAttachedRef = useRef(false);
+  const vendorInitializedRef = useRef(false);
 
   const fetchBootstrap = useCallback(async () => {
     const resp = await fetch(apiUrl("/api/v1/bootstrap"));
@@ -150,12 +152,15 @@ export function App() {
     const data = (await resp.json()) as BootstrapPayload;
     setBoot(data);
     setProjectPath((prev) => prev || data.starters[0]?.projectPath || "");
-    // Auto-default to the first configured live LLM vendor (e.g. DeepSeek) when available
-    setVendor((prev) => {
-      if (prev !== "deterministic") return prev;
-      const readyVendor = data.vendors.find((v) => v.apiKeyConfigured);
-      return readyVendor ? readyVendor.id : prev;
-    });
+    // Auto-default to the first configured live LLM vendor ONCE on initial mount
+    if (!vendorInitializedRef.current) {
+      vendorInitializedRef.current = true;
+      setVendor((prev) => {
+        if (prev !== "deterministic") return prev;
+        const readyVendor = data.vendors.find((v) => v.apiKeyConfigured);
+        return readyVendor ? readyVendor.id : prev;
+      });
+    }
   }, []);
 
   const fetchConversationDetail = useCallback(
@@ -604,7 +609,7 @@ export function App() {
   ]);
 
   async function handleHighlightLiveCanvas(
-    items: Array<{ designator: string; level: "error" | "warn" | "info" }>,
+    items: Array<{ designator: string; level: "error" | "warn" | "info" | "converged" | "l2" }>,
     canvas: "schematic" | "pcb" = "schematic",
   ) {
     setHighlighting(true);
@@ -661,6 +666,69 @@ export function App() {
       setHighlightMessage("已清除嘉立创实时画布上的全部指示标记。");
     } finally {
       setHighlighting(false);
+    }
+  }
+
+  async function handleLocateLiveDesignator(designator: string) {
+    setHighlighting(true);
+    setHighlightMessage(null);
+    try {
+      const resp = await fetch(apiUrl("/api/v1/eda/locate"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          designator,
+          canvas: "schematic",
+        }),
+      });
+      const data = (await resp.json()) as {
+        result?: { pageName: string; designator: string; zoomed: boolean };
+        error?: string;
+      };
+      if (!resp.ok || !data.result) {
+        setHighlightMessage(`定位失败：${data.error ?? resp.statusText}`);
+        return;
+      }
+      setHighlightMessage(
+        `✓ 已在嘉立创 (${data.result.pageName}) 选中并缩放定位到 ${data.result.designator}`,
+      );
+    } finally {
+      setHighlighting(false);
+    }
+  }
+
+  async function handleTriggerJlcOrder(mode: "smt" | "components" | "pcb" = "smt") {
+    setOrderingJlc(true);
+    setHighlightMessage(null);
+    try {
+      const resp = await fetch(apiUrl("/api/v1/eda/order-url"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          mode,
+          openInEda: true,
+        }),
+      });
+      const data = (await resp.json()) as {
+        result?: { ok: boolean; url: string | null; openedInEda: boolean };
+        error?: string;
+      };
+      if (!resp.ok || !data.result) {
+        setHighlightMessage(`下单链接生成失败：${data.error ?? resp.statusText}`);
+        return;
+      }
+      if (data.result.url) {
+        if (!data.result.openedInEda) {
+          window.open(data.result.url, "_blank", "noopener,noreferrer");
+        }
+        setHighlightMessage("✓ 已生成嘉立创最新料号核价下单链接并尝试在 EDA 中打开。");
+      } else {
+        setHighlightMessage("未能自动生成嘉立创下单链接，请先在嘉立创EDA中打开带有效 PCB/BOM 的工程。");
+      }
+    } finally {
+      setOrderingJlc(false);
     }
   }
 
@@ -1349,6 +1417,9 @@ export function App() {
           onExportSmtPack={() => void handleExportSmtPack()}
           onHighlightDesignators={(items, canvas) => void handleHighlightLiveCanvas(items, canvas)}
           onClearHighlights={() => void handleClearLiveHighlights()}
+          onLocateDesignator={(des) => void handleLocateLiveDesignator(des)}
+          onTriggerJlcOrder={(mode) => void handleTriggerJlcOrder(mode)}
+          orderingJlc={orderingJlc}
         />
       )}
     </div>

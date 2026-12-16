@@ -102,7 +102,7 @@ export interface LiveGuiProjectSnapshot {
 
 export interface LiveHighlightItem {
   designator: string;
-  level?: "error" | "warn" | "info";
+  level?: "error" | "warn" | "info" | "converged" | "l2";
   reason?: string;
 }
 
@@ -777,13 +777,23 @@ export async function highlightLiveGuiComponents(options: {
         });
       }
 
+      const COLOR_BY_LEVEL = {
+        error: { r: 239, g: 68, b: 68, alpha: 0.95 },
+        warn: { r: 245, g: 158, b: 11, alpha: 0.95 },
+        converged: { r: 34, g: 197, b: 94, alpha: 0.95 },
+        l2: { r: 37, g: 99, b: 235, alpha: 0.95 },
+        info: { r: 100, g: 116, b: 139, alpha: 0.9 },
+      };
+
       const radius = canvas === "pcb" ? 110 : 60;
       const boxHalf = canvas === "pcb" ? 135 : 75;
-      const shapes = [];
+      const shapesByLevel = new Map();
       for (const m of matched) {
-        shapes.push({ type: "circle", x: m.x, y: m.y, r: radius });
-        if (m.level === "error") {
-          shapes.push({
+        const lvl = COLOR_BY_LEVEL[m.level] ? m.level : "warn";
+        const bucket = shapesByLevel.get(lvl) || [];
+        bucket.push({ type: "circle", x: m.x, y: m.y, r: radius });
+        if (lvl === "error" || lvl === "l2") {
+          bucket.push({
             type: "rectangle",
             left: m.x - boxHalf,
             right: m.x + boxHalf,
@@ -791,17 +801,29 @@ export async function highlightLiveGuiComponents(options: {
             bottom: m.y + boxHalf,
           });
         }
+        shapesByLevel.set(lvl, bucket);
       }
 
-      const hasError = matched.some((m) => m.level === "error");
-      const color = hasError
-        ? { r: 239, g: 68, b: 68, alpha: 0.95 }
-        : { r: 245, g: 158, b: 11, alpha: 0.95 };
-
-      let ok = false;
-      if (shapes.length > 0) {
-        ok = Boolean(await eda.dmt_EditorControl.generateIndicatorMarkers(shapes, color, 3, zoom, tabId));
+      let markerCount = 0;
+      let zoomedOnce = false;
+      for (const [lvl, shapes] of shapesByLevel.entries()) {
+        if (!shapes.length) continue;
+        const shouldZoom = zoom && !zoomedOnce;
+        const drew = Boolean(
+          await eda.dmt_EditorControl.generateIndicatorMarkers(
+            shapes,
+            COLOR_BY_LEVEL[lvl] || COLOR_BY_LEVEL.warn,
+            3,
+            shouldZoom,
+            tabId,
+          ),
+        );
+        if (drew) {
+          markerCount += shapes.length;
+          if (shouldZoom) zoomedOnce = true;
+        }
       }
+      const ok = markerCount > 0;
 
       const missingDesignators = items
         .map((i) => i.designator)
@@ -814,8 +836,8 @@ export async function highlightLiveGuiComponents(options: {
         tabId,
         highlightedDesignators: matched.map((m) => m.designator),
         missingDesignators,
-        markerCount: ok ? shapes.length : 0,
-        zoomed: Boolean(ok && zoom),
+        markerCount,
+        zoomed: zoomedOnce,
       };
     `,
   });
@@ -952,4 +974,200 @@ export async function captureLiveCanvasPreview(options: {
   }
 
   return { sessionId, ...res.value };
+}
+
+export interface LiveLocateResult {
+  sessionId: string;
+  designator: string;
+  canvas: "schematic" | "pcb";
+  pageUuid: string;
+  pageName: string;
+  tabId: string;
+  selected: boolean;
+  zoomed: boolean;
+}
+
+/**
+ * Select and zoom to a specific component (`designator`) across schematic pages or PCB in live JLCEDA Pro.
+ */
+export async function locateLiveGuiComponent(options: {
+  sessionId?: string;
+  designator: string;
+  canvas?: "schematic" | "pcb";
+  client?: LcedaCliClient;
+}): Promise<LiveLocateResult> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接");
+  }
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) {
+    throw new Error("未检测到可定位的嘉立创EDA实时窗口");
+  }
+  const targetDes = options.designator.trim().toUpperCase();
+  const canvas = options.canvas ?? "schematic";
+
+  const res = await client.invoke<Omit<LiveLocateResult, "sessionId">>({
+    sessionId,
+    timeoutMs: 30_000,
+    args: { targetDes, canvas },
+    code: `
+      const { targetDes, canvas } = __CLI__.args;
+      if (canvas === "pcb") {
+        const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+        const pcb = boards.find((b) => b.pcb?.uuid)?.pcb;
+        if (!pcb) throw new Error("当前工程未包含 PCB 文档");
+        const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
+        if (!tabId) throw new Error("无法激活 PCB 文档");
+        await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+        const comps = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+        let hit = null;
+        for (const c of comps) {
+          const d = String((await c.getState_Designator?.()) ?? "").trim().toUpperCase();
+          if (d === targetDes) { hit = c; break; }
+        }
+        if (!hit) throw new Error("PCB 画布中未找到位号 " + targetDes);
+        const pid = await hit.getState_PrimitiveId();
+        const x = Number((await hit.getState_X?.()) ?? 0);
+        const y = Number((await hit.getState_Y?.()) ?? 0);
+        await eda.dmt_EditorControl.removeIndicatorMarkers(tabId).catch(() => false);
+        await eda.dmt_EditorControl.generateIndicatorMarkers(
+          [{ type: "circle", x, y, r: 120 }],
+          { r: 37, g: 99, b: 235, alpha: 0.95 },
+          3,
+          false,
+          tabId,
+        ).catch(() => false);
+        const selected = Boolean(await eda.pcb_SelectControl.doSelectPrimitives([pid]).catch(() => false));
+        const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId).catch(() => false);
+        return {
+          designator: targetDes,
+          canvas: "pcb",
+          pageUuid: pcb.uuid,
+          pageName: pcb.name || "PCB1",
+          tabId,
+          selected,
+          zoomed: Boolean(bounds),
+        };
+      }
+
+      const schs = (await eda.dmt_Schematic.getAllSchematicsInfo().catch(() => [])) || [];
+      const pages = schs.flatMap((s) => s.page || []);
+      for (const page of pages) {
+        const tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
+        if (!tabId) continue;
+        await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+        const comps = (await eda.sch_PrimitiveComponent.getAll("part").catch(() => [])) || [];
+        for (const c of comps) {
+          const d = String((await c.getState_Designator?.()) ?? "").trim().toUpperCase();
+          if (d !== targetDes) continue;
+          const pid = await c.getState_PrimitiveId();
+          const x = Number((await c.getState_X?.()) ?? 0);
+          const y = Number((await c.getState_Y?.()) ?? 0);
+          await eda.dmt_EditorControl.removeIndicatorMarkers(tabId).catch(() => false);
+          await eda.dmt_EditorControl.generateIndicatorMarkers(
+            [{ type: "circle", x, y, r: 65 }],
+            { r: 37, g: 99, b: 235, alpha: 0.95 },
+            3,
+            false,
+            tabId,
+          ).catch(() => false);
+          const selected = Boolean(await eda.sch_SelectControl.doSelectPrimitives([pid]).catch(() => false));
+          const bounds = await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId).catch(() => false);
+          return {
+            designator: targetDes,
+            canvas: "schematic",
+            pageUuid: page.uuid,
+            pageName: page.name || "P1",
+            tabId,
+            selected,
+            zoomed: Boolean(bounds),
+          };
+        }
+      }
+      throw new Error("所有原理图页中均未找到位号 " + targetDes);
+    `,
+  });
+
+  if (!res.ok || !res.value) {
+    throw new Error(`画布定位器件失败：${res.error?.message ?? JSON.stringify(res.error)}`);
+  }
+  return { sessionId, ...res.value };
+}
+
+export interface LiveJlcOrderResult {
+  ok: boolean;
+  sessionId: string;
+  mode: "smt" | "components" | "pcb";
+  url: string | null;
+  openedInEda: boolean;
+}
+
+/**
+ * Retrieve the silent JLCPCB order URL (SMT components / BOM parts / PCB) directly from live JLCEDA Pro,
+ * and optionally open it via `eda.sys_Window.open`.
+ */
+export async function triggerLiveJlcOrder(options: {
+  sessionId?: string;
+  mode?: "smt" | "components" | "pcb";
+  openInEda?: boolean;
+  client?: LcedaCliClient;
+}): Promise<LiveJlcOrderResult> {
+  const client = options.client ?? new LcedaCliClient();
+  const status = await listLiveEdaSessions(client);
+  if (!status.connected) {
+    throw new Error(status.error ?? "嘉立创EDA(专业版) 未连接");
+  }
+  const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
+  if (!sessionId) {
+    throw new Error("未检测到可下单的嘉立创EDA实时窗口");
+  }
+  const mode = options.mode ?? "smt";
+  const openInEda = options.openInEda === true;
+
+  const res = await client.invoke<{ ok: boolean; url: string | null; openedInEda: boolean }>({
+    sessionId,
+    timeoutMs: 45_000,
+    args: { mode, openInEda },
+    code: `
+      const { mode, openInEda } = __CLI__.args;
+      const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+      const pcbUuid = boards.find((b) => b.pcb?.uuid)?.pcb?.uuid;
+      let url = null;
+      if (pcbUuid) {
+        const tabId = await eda.dmt_EditorControl.openDocument(pcbUuid).catch(() => null);
+        if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
+        if (mode === "pcb") {
+          url = await eda.pcb_ManufactureData.getPcbOrderUrl().catch(() => null);
+        } else if (mode === "components") {
+          url = await eda.pcb_ManufactureData.getComponentsOrderUrl().catch(() => null);
+        } else {
+          url = await eda.pcb_ManufactureData.getSmtComponentsOrderUrl().catch(() => null);
+        }
+      } else {
+        if (mode === "components") {
+          url = await eda.sch_ManufactureData.getComponentsOrderUrl().catch(() => null);
+        } else {
+          url = await eda.sch_ManufactureData.getSmtComponentsOrderUrl().catch(() => null);
+        }
+      }
+      let opened = false;
+      if (openInEda && typeof url === "string" && url.startsWith("http")) {
+        try {
+          await eda.sys_Window?.open?.(url);
+          opened = true;
+        } catch {}
+      }
+      return { ok: Boolean(url), url: typeof url === "string" ? url : null, openedInEda: opened };
+    `,
+  });
+
+  return {
+    ok: Boolean(res.ok && res.value?.ok),
+    sessionId,
+    mode,
+    url: res.value?.url ?? null,
+    openedInEda: Boolean(res.value?.openedInEda),
+  };
 }

@@ -42,6 +42,17 @@ declare const eda: {
   };
   dmt_EditorControl?: {
     removeIndicatorMarkers?: (ids?: string[], tabId?: string) => Promise<boolean>;
+    openPcb3DPreview?: () => Promise<boolean>;
+  };
+  pcb_ManufactureData?: {
+    getSmtComponentsOrderUrl?: () => Promise<string | undefined>;
+    placeSmtComponentsOrder?: (interactive?: boolean, ignoreWarning?: boolean) => Promise<boolean>;
+  };
+  sch_ManufactureData?: {
+    getSmtComponentsOrderUrl?: () => Promise<string | undefined>;
+  };
+  sys_Window?: {
+    open?: (url: string) => void | Promise<void>;
   };
 };
 
@@ -129,10 +140,31 @@ export async function clearEcoMarkers(): Promise<void> {
   await eda.dmt_EditorControl?.removeIndicatorMarkers?.().catch(() => false);
 }
 
+export async function openJlcSmtOrder(): Promise<void> {
+  const url =
+    (await eda.pcb_ManufactureData?.getSmtComponentsOrderUrl?.().catch(() => undefined)) ||
+    (await eda.sch_ManufactureData?.getSmtComponentsOrderUrl?.().catch(() => undefined));
+  if (typeof url === "string" && url.startsWith("http")) {
+    await eda.sys_Window?.open?.(url);
+    return;
+  }
+  const placed = await eda.pcb_ManufactureData?.placeSmtComponentsOrder?.(true).catch(() => false);
+  if (!placed) {
+    await eda.sys_Dialog?.showInformationMessage?.(
+      "请先打开带有有效 BOM/PCB 的嘉立创工程，然后再触发 SMT 核价下单。",
+      "PCB ECO Agent",
+    );
+  }
+}
+
+export async function openPcb3dView(): Promise<void> {
+  await eda.dmt_EditorControl?.openPcb3DPreview?.().catch(() => false);
+}
+
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.2（嘉立创EDA AI 生态热身赛）",
+      "PCB ECO Agent v0.1.3（嘉立创EDA AI 生态热身赛）",
       "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
       "",
       "使用前提：",

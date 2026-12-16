@@ -213,6 +213,7 @@ interface RawManufactureInvokeResult {
   bom: { name: string; type: string; base64: string } | null;
   cpl: { name: string; type: string; base64: string } | null;
   gerber: { name: string; type: string; base64: string } | null;
+  interactiveBom: { name: string; type: string; base64: string } | null;
   orderUrls: SmtOrderTransferUrls;
 }
 
@@ -372,6 +373,7 @@ export async function exportSmtProductionPack(options: {
           const bomFile = await eda.pcb_ManufactureData.getBomFile("JLCPCB_BOM", "csv").catch(() => null);
           const cplFile = await eda.pcb_ManufactureData.getPickAndPlaceFile("JLCPCB_CPL.csv", "csv", "mm").catch(() => null);
           const gerberFile = await eda.pcb_ManufactureData.getGerberFile("JLCPCB_Gerber").catch(() => null);
+          const ibomFile = await eda.pcb_ManufactureData.getInteractiveBomFile("Interactive_BOM.html").catch(() => null);
 
           let orderUrls = { pcbOrderUrl: null, smtOrderUrl: null, lcscBomUrl: null };
           if (includeOrderUrls) {
@@ -390,6 +392,7 @@ export async function exportSmtProductionPack(options: {
             bom: await fileToEncoded(bomFile, "JLCPCB_BOM.csv"),
             cpl: await fileToEncoded(cplFile, "JLCPCB_CPL.csv"),
             gerber: await fileToEncoded(gerberFile, "JLCPCB_Gerber.zip"),
+            interactiveBom: await fileToEncoded(ibomFile, "Interactive_BOM.html"),
             orderUrls,
           };
         } finally {
@@ -451,6 +454,20 @@ export async function exportSmtProductionPack(options: {
         byteLength: buf.length,
         sha256: sha256Buffer(buf),
         mimeType: "application/zip",
+        absolutePath: abs,
+      });
+    }
+
+    if (raw.interactiveBom?.base64) {
+      const buf = Buffer.from(raw.interactiveBom.base64, "base64");
+      const abs = join(outDir, "Interactive_BOM.html");
+      writeFileSync(abs, buf);
+      files.push({
+        filename: "Interactive_BOM.html",
+        role: "guide",
+        byteLength: buf.length,
+        sha256: sha256Buffer(buf),
+        mimeType: "text/html; charset=utf-8",
         absolutePath: abs,
       });
     }

@@ -33,8 +33,11 @@ import {
   executeMultiVariantDerive,
   highlightLiveGuiComponents,
   listLiveEdaSessions,
+  locateLiveGuiComponent,
+  quoteBomReplacementDelta,
   readEprj3Project,
   searchJlcCatalog,
+  triggerLiveJlcOrder,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 
@@ -1052,6 +1055,48 @@ export async function startWorkbenchServer(options: {
           live: body.live !== false,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/pricing/quote") {
+        const body = await readJsonBody(req);
+        const live = body.live !== false;
+        let items = Array.isArray(body.items) ? (body.items as BomDiagnosticReport["items"]) : [];
+        if (items.length === 0 && typeof body.projectPath === "string" && body.projectPath.trim()) {
+          const diag = await diagnoseLocalProject(body.projectPath.trim(), "smt-costdown", 5, false);
+          items = diag.items;
+        }
+        const quote = await quoteBomReplacementDelta(items, { live });
+        sendJson(res, 200, quote);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/locate") {
+        const body = await readJsonBody(req);
+        const designator = String(body.designator ?? "").trim();
+        if (!designator) {
+          sendJson(res, 400, { error: "Missing designator" });
+          return;
+        }
+        const result = await locateLiveGuiComponent({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          designator,
+          canvas: body.canvas === "pcb" ? "pcb" : "schematic",
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/order-url") {
+        const body = await readJsonBody(req);
+        const mode =
+          body.mode === "pcb" || body.mode === "components" ? body.mode : "smt";
+        const result = await triggerLiveJlcOrder({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          mode,
+          openInEda: body.openInEda === true,
+        });
+        sendJson(res, 200, { result });
         return;
       }
 

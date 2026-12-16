@@ -47,10 +47,13 @@ interface Props {
   exportingSmt?: boolean;
   onExportSmtPack?: () => void;
   onHighlightDesignators?: (
-    items: Array<{ designator: string; level: "error" | "warn" | "info" }>,
+    items: Array<{ designator: string; level: "error" | "warn" | "info" | "converged" | "l2" }>,
     canvas?: "schematic" | "pcb",
   ) => void;
   onClearHighlights?: () => void;
+  onLocateDesignator?: (designator: string) => void;
+  onTriggerJlcOrder?: (mode: "smt" | "components" | "pcb") => void;
+  orderingJlc?: boolean;
 }
 
 type PanelTab = "overview" | "bom" | "dfm" | "circuit" | "visual" | "smt" | "report";
@@ -175,6 +178,9 @@ export function ArtifactDocPanel({
   onExportSmtPack,
   onHighlightDesignators,
   onClearHighlights,
+  onLocateDesignator,
+  onTriggerJlcOrder,
+  orderingJlc,
 }: Props) {
   const [width, setWidth] = useState<number>(500);
   const [fullscreen, setFullscreen] = useState(false);
@@ -237,10 +243,13 @@ export function ArtifactDocPanel({
     .filter((i) => i.action !== "KEEP_BASIC")
     .map((i) => ({
       designator: i.designator,
-      level: (i.severity === "critical" || i.marginViolations.length > 0 ? "error" : "warn") as
-        | "error"
-        | "warn"
-        | "info",
+      level: (i.marginViolations.length > 0 || i.action === "MANUAL_REVIEW"
+        ? "error"
+        : i.action === "L1_BASIC_CONVERGE"
+          ? "converged"
+          : i.action === "L2_CROSS_MODEL_ECO"
+            ? "l2"
+            : "warn") as "error" | "warn" | "info" | "converged" | "l2",
     }));
   const mvPayload = mvArtifact?.payload as
     | {
@@ -724,7 +733,7 @@ export function ArtifactDocPanel({
                       onClick={() => onHighlightDesignators(flaggedBomItems, "schematic")}
                     >
                       <Crosshair size={12} />
-                      {highlighting ? "标注中..." : "在嘉立创画布高亮标出"}
+                      {highlighting ? "标注中..." : "分色标注差异到嘉立创画布"}
                     </button>
                     {onClearHighlights && (
                       <button
@@ -747,7 +756,14 @@ export function ArtifactDocPanel({
                 </div>
               </div>
             )}
-            <BomAuditTable report={bomReport} compact={viewMode === "maker"} />
+            <BomAuditTable
+              report={bomReport}
+              compact={viewMode === "maker"}
+              liveEdaConnected={liveEdaConnected}
+              onLocateDesignator={onLocateDesignator}
+              onTriggerJlcOrder={onTriggerJlcOrder}
+              orderingJlc={orderingJlc}
+            />
           </>
         )}
 
@@ -869,8 +885,8 @@ export function ArtifactDocPanel({
                             </span>
                           </td>
                           <td style={{ fontWeight: 600 }}>{f.title}</td>
-                          <td className="mono">{f.measured}</td>
-                          <td className="mono">{f.limit}</td>
+                          <td className="mono" style={{ whiteSpace: "nowrap" }}>{f.measured}</td>
+                          <td className="mono" style={{ whiteSpace: "nowrap" }}>{f.limit}</td>
                           <td style={{ fontSize: 12, color: "var(--ink-2)" }}>
                             <div>{f.suggestion}</div>
                             {f.affectedItems.length > 0 && (

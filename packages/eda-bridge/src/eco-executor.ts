@@ -289,6 +289,28 @@ export async function executeL1EcoApply(options: ApplyL1EcoOptions): Promise<Eco
               method: "source-replace-fallback",
             });
           }
+
+          // Best-effort non-blocking ECO traceability stamp in native JLCEDA properties
+          try {
+            const post = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: item.designator });
+            if (post.ok && post.value) {
+              const reserved = new Set([
+                "Symbol", "SymbolName", "Device", "DeviceName", "Devices",
+                "Footprint", "FootprintName", "Footprints", "Unique ID",
+              ]);
+              const nextProps = {};
+              for (const [k, v] of Object.entries(post.value.properties || {})) {
+                if (!reserved.has(k)) nextProps[k] = v;
+              }
+              nextProps["ECO_Replaced_From"] = (item.fromName || "") + " (" + (item.fromLcscId || "N/A") + ")";
+              nextProps["ECO_Diff_Summary"] = "Extended->Basic (" + item.toLcscId + ")";
+              await eda.sch_SourcePrimitiveComponent.update({
+                ...identity,
+                primitiveId: post.value.primitiveId,
+                properties: nextProps,
+              });
+            }
+          } catch {}
         }
 
         const persisted = await eda.sch_SourceDocument.waitForPersistReady({

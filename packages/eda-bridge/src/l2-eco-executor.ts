@@ -342,6 +342,44 @@ export async function executeL2CrossModelEco(
           await replaceResistor(fbTopDesignator, topResDev);
           await replaceResistor(fbBottomDesignator, botResDev);
 
+          // Best-effort ECO traceability stamps on main IC and divider resistors
+          const stampTrace = async (des, fromLabel, summary) => {
+            try {
+              const g = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: des });
+              if (!g.ok || !g.value) return;
+              const reserved = new Set([
+                "Symbol", "SymbolName", "Device", "DeviceName", "Devices",
+                "Footprint", "FootprintName", "Footprints", "Unique ID",
+              ]);
+              const nextProps = {};
+              for (const [k, v] of Object.entries(g.value.properties || {})) {
+                if (!reserved.has(k)) nextProps[k] = v;
+              }
+              nextProps["ECO_Replaced_From"] = fromLabel;
+              nextProps["ECO_Diff_Summary"] = summary;
+              await eda.sch_SourcePrimitiveComponent.update({
+                ...identity,
+                primitiveId: g.value.primitiveId,
+                properties: nextProps,
+              });
+            } catch {}
+          };
+          await stampTrace(
+            designator,
+            oldIcName + " (" + (plan.oldIcLcsc || "OldIC") + ")",
+            "L2 Cross-Model -> " + plan.newIcName + "; Vref=" + divider.vrefV + "V",
+          );
+          await stampTrace(
+            fbTopDesignator,
+            "Divider R1",
+            "Recomputed Vout=" + divider.actualVoutV + "V (" + divider.rTopLcscId + ")",
+          );
+          await stampTrace(
+            fbBottomDesignator,
+            "Divider R2",
+            "Recomputed Vout=" + divider.actualVoutV + "V (" + divider.rBottomLcscId + ")",
+          );
+
           const persisted = await eda.sch_SourceDocument.waitForPersistReady({ projectId, timeoutMs: 60000 });
           if (!persisted.ok) throw new Error("waitForPersistReady failed: " + JSON.stringify(persisted.error));
 

@@ -88,6 +88,13 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
             markerCleared = true;
             return true;
           },
+          openPcb3DPreview: async () => true,
+        },
+        pcb_ManufactureData: {
+          getSmtComponentsOrderUrl: async () => "https://jlcpcb.com/smt-order-demo",
+        },
+        sys_Window: {
+          open: async () => {},
         },
         sys_Dialog: {
           showInformationMessage: () => {},
@@ -114,5 +121,7 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
 
     await exported.clearEcoMarkers();
     expect(markerCleared).toBe(true);
+    await expect(exported.openJlcSmtOrder()).resolves.toBeUndefined();
+    await expect(exported.openPcb3dView()).resolves.toBeUndefined();
   });
 });
