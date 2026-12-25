@@ -837,6 +837,13 @@ export function App() {
   function startPanelDrag(e: React.PointerEvent<HTMLDivElement>) {
     if (!canModifyHostIFrame || e.button !== 0) return;
     e.preventDefault();
+    const dragTarget = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      dragTarget.setPointerCapture?.(pointerId);
+    } catch {
+      // ignore if capture is unsupported
+    }
     const startRect = getCurrentPanelRect();
     const startScreenX = e.screenX;
     const startScreenY = e.screenY;
@@ -871,6 +878,11 @@ export function App() {
       }
       applyPanelRect(pending);
       setIsDraggingPanel(false);
+      try {
+        dragTarget.releasePointerCapture?.(pointerId);
+      } catch {
+        // ignore
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);

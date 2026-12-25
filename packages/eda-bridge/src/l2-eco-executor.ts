@@ -170,6 +170,9 @@ export async function executeL2CrossModelEco(
       timeoutMs: 180_000,
       args: {
         designator: options.input.designator,
+        oldIcName: options.input.oldChip.partName,
+        oldIcLcsc: options.input.oldChip.lcscId,
+        newIcName: options.input.candidateChip.partName,
         candidateLcscId: options.input.candidateChip.lcscId,
         newPinNetMap: plan.newPinNetMap,
         ncPinNumbers: plan.ncPinNumbers,
@@ -177,6 +180,8 @@ export async function executeL2CrossModelEco(
         fbBottomDesignator: plan.fbBottomDesignator,
         fbTopLcscId: plan.dividerSolution.rTopLcscId,
         fbBottomLcscId: plan.dividerSolution.rBottomLcscId,
+        dividerVrefV: plan.dividerSolution.vrefV,
+        dividerActualVoutV: plan.dividerSolution.actualVoutV,
         lockedDesignators: options.lockedDesignators,
         toleranceMil: DEFAULT_DRIFT_TOLERANCE_MIL,
         minCollisionClearanceMil: options.minCollisionClearanceMil ?? 140,
@@ -184,8 +189,9 @@ export async function executeL2CrossModelEco(
       },
       code: `
         const {
-          designator, candidateLcscId, newPinNetMap, ncPinNumbers,
+          designator, oldIcName, oldIcLcsc, newIcName, candidateLcscId, newPinNetMap, ncPinNumbers,
           fbTopDesignator, fbBottomDesignator, fbTopLcscId, fbBottomLcscId,
+          dividerVrefV, dividerActualVoutV,
           lockedDesignators, toleranceMil, minCollisionClearanceMil, simulateCollisionObstacle
         } = __CLI__.args;
 
@@ -366,18 +372,18 @@ export async function executeL2CrossModelEco(
           };
           await stampTrace(
             designator,
-            oldIcName + " (" + (plan.oldIcLcsc || "OldIC") + ")",
-            "L2 Cross-Model -> " + plan.newIcName + "; Vref=" + divider.vrefV + "V",
+            (oldIcName || "OldIC") + " (" + (oldIcLcsc || "N/A") + ")",
+            "L2 Cross-Model -> " + (newIcName || candidateLcscId) + "; Vref=" + dividerVrefV + "V",
           );
           await stampTrace(
             fbTopDesignator,
             "Divider R1",
-            "Recomputed Vout=" + divider.actualVoutV + "V (" + divider.rTopLcscId + ")",
+            "Recomputed Vout=" + dividerActualVoutV + "V (" + fbTopLcscId + ")",
           );
           await stampTrace(
             fbBottomDesignator,
             "Divider R2",
-            "Recomputed Vout=" + divider.actualVoutV + "V (" + divider.rBottomLcscId + ")",
+            "Recomputed Vout=" + dividerActualVoutV + "V (" + fbBottomLcscId + ")",
           );
 
           const persisted = await eda.sch_SourceDocument.waitForPersistReady({ projectId, timeoutMs: 60000 });

@@ -41,8 +41,9 @@ declare const eda: {
     getAllSelectedPrimitives?: () => Promise<Array<Record<string, unknown>>>;
   };
   dmt_EditorControl?: {
-    removeIndicatorMarkers?: (ids?: string[], tabId?: string) => Promise<boolean>;
-    openPcb3DPreview?: () => Promise<boolean>;
+    removeIndicatorMarkers?: (tabId?: string) => Promise<boolean>;
+    activateDocument?: (tabId: string) => Promise<boolean>;
+    openPcb3DPreview?: () => Promise<boolean | string | undefined>;
     openDocument?: (uuid: string) => Promise<string | undefined>;
     waitForDocumentReady?: (tabId: string, timeoutMs?: number) => Promise<boolean>;
     createSplitScreen?: (
@@ -51,6 +52,10 @@ declare const eda: {
     ) => Promise<{ sourceSplitScreenId?: string; newSplitScreenId?: string } | undefined>;
     mergeAllDocumentFromSplitScreen?: () => Promise<boolean>;
     getSplitScreenTree?: () => Promise<unknown>;
+    getTabsBySplitScreenId?: (splitScreenId: string) => Promise<Array<{ tabId?: string; documentType?: number }>>;
+  };
+  dmt_SelectControl?: {
+    getCurrentDocumentInfo?: () => Promise<{ tabId?: string } | undefined>;
   };
   dmt_Schematic?: {
     getAllSchematicsInfo?: () => Promise<Array<{ page?: Array<{ uuid: string; name?: string }> }>>;
@@ -160,8 +165,61 @@ export async function inspectSelectedOnCanvas(): Promise<void> {
   await openPanelDialog();
 }
 
+function collectSplitTreeInfo(tree: unknown): { leafCount: number; tabIds: string[]; splitIds: string[] } {
+  const tabIds = new Set<string>();
+  const splitIds: string[] = [];
+  let leafCount = 0;
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const obj = node as {
+      id?: string;
+      tabs?: Array<{ tabId?: string; documentType?: number }>;
+      children?: unknown[];
+    };
+    if (typeof obj.id === "string" && obj.id) splitIds.push(obj.id);
+    if (Array.isArray(obj.tabs)) {
+      for (const t of obj.tabs) {
+        const isDesignDoc = t?.documentType === undefined || t.documentType === 1 || t.documentType === 3;
+        if (t && typeof t.tabId === "string" && t.tabId && isDesignDoc) tabIds.add(t.tabId);
+      }
+    }
+    if (Array.isArray(obj.children) && obj.children.length > 0) {
+      obj.children.forEach(walk);
+    } else if (typeof obj.id === "string" || Array.isArray(obj.tabs)) {
+      leafCount++;
+    }
+  };
+
+  walk(tree);
+  return { leafCount, tabIds: [...tabIds], splitIds };
+}
+
 export async function clearEcoMarkers(): Promise<void> {
-  await eda.dmt_EditorControl?.removeIndicatorMarkers?.().catch(() => false);
+  const prevDoc = await eda.dmt_SelectControl?.getCurrentDocumentInfo?.().catch(() => undefined);
+  const tree = await eda.dmt_EditorControl?.getSplitScreenTree?.().catch(() => null);
+  const { tabIds, splitIds } = collectSplitTreeInfo(tree);
+  const allTabIds = new Set<string>(tabIds);
+  if (allTabIds.size === 0 && splitIds.length > 0) {
+    for (const sid of splitIds) {
+      const tabs = (await eda.dmt_EditorControl?.getTabsBySplitScreenId?.(sid).catch(() => [])) || [];
+      for (const t of tabs) {
+        const isDesignDoc = t?.documentType === undefined || t.documentType === 1 || t.documentType === 3;
+        if (t?.tabId && isDesignDoc) allTabIds.add(t.tabId);
+      }
+    }
+  }
+  try {
+    for (const tid of allTabIds) {
+      await eda.dmt_EditorControl?.activateDocument?.(tid).catch(() => false);
+      await eda.dmt_EditorControl?.removeIndicatorMarkers?.(tid).catch(() => false);
+    }
+    await eda.dmt_EditorControl?.removeIndicatorMarkers?.().catch(() => false);
+  } finally {
+    if (prevDoc?.tabId) {
+      await eda.dmt_EditorControl?.activateDocument?.(prevDoc.tabId).catch(() => false);
+    }
+  }
 }
 
 export async function openJlcSmtOrder(): Promise<void> {
@@ -187,8 +245,8 @@ export async function openPcb3dView(): Promise<void> {
 
 export async function toggleSplitCompare(): Promise<void> {
   const tree = await eda.dmt_EditorControl?.getSplitScreenTree?.().catch(() => null);
-  const splitKeys = tree && typeof tree === "object" ? Object.keys(tree) : [];
-  if (splitKeys.length > 1) {
+  const { leafCount } = collectSplitTreeInfo(tree);
+  if (leafCount > 1) {
     await eda.dmt_EditorControl?.mergeAllDocumentFromSplitScreen?.().catch(() => false);
     return;
   }
@@ -215,7 +273,7 @@ export async function toggleSplitCompare(): Promise<void> {
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.4（嘉立创EDA AI 生态热身赛）",
+      "PCB ECO Agent v0.1.5（嘉立创EDA AI 生态热身赛）",
       "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
       "",
       "使用前提：",

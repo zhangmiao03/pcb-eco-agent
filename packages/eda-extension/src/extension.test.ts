@@ -57,7 +57,14 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
     const iifeCode = readFileSync(join(PKG_ROOT, "dist", "index.js"), "utf8");
     const openCalls: Array<unknown[]> = [];
     const closeCalls: string[] = [];
-    let markerCleared = false;
+    const clearedTabs: Array<string | undefined> = [];
+    let splitCreated = false;
+    let splitMerged = false;
+    let splitTreeState: unknown = {
+      id: "split-1",
+      tabs: [{ tabId: "tab-sch1" }, { tabId: "tab-pcb1" }],
+      children: [],
+    };
     const store = new Map<string, string>();
 
     const context = vm.createContext({
@@ -84,16 +91,22 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
           getAllSelectedPrimitives: async () => [],
         },
         dmt_EditorControl: {
-          removeIndicatorMarkers: async () => {
-            markerCleared = true;
+          removeIndicatorMarkers: async (tabId?: string) => {
+            clearedTabs.push(tabId);
             return true;
           },
           openPcb3DPreview: async () => true,
           openDocument: async (uuid: string) => `tab-${uuid}`,
           waitForDocumentReady: async () => true,
-          createSplitScreen: async () => ({ sourceSplitScreenId: "s1", newSplitScreenId: "s2" }),
-          mergeAllDocumentFromSplitScreen: async () => true,
-          getSplitScreenTree: async () => ({ s1: {} }),
+          createSplitScreen: async () => {
+            splitCreated = true;
+            return { sourceSplitScreenId: "s1", newSplitScreenId: "s2" };
+          },
+          mergeAllDocumentFromSplitScreen: async () => {
+            splitMerged = true;
+            return true;
+          },
+          getSplitScreenTree: async () => splitTreeState,
         },
         dmt_Schematic: {
           getAllSchematicsInfo: async () => [{ page: [{ uuid: "sch1", name: "P1" }] }],
@@ -134,9 +147,17 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
     expect(saved.designators).toEqual(["U1"]);
 
     await exported.clearEcoMarkers();
-    expect(markerCleared).toBe(true);
+    expect(clearedTabs).toContain("tab-sch1");
+    expect(clearedTabs).toContain("tab-pcb1");
     await expect(exported.openJlcSmtOrder()).resolves.toBeUndefined();
     await expect(exported.openPcb3dView()).resolves.toBeUndefined();
-    await expect(exported.toggleSplitCompare()).resolves.toBeUndefined();
+    // Single-pane JLCEDA tree ({ id, tabs, children: [] }) must trigger createSplitScreen, NOT merge!
+    await exported.toggleSplitCompare();
+    expect(splitCreated).toBe(true);
+    expect(splitMerged).toBe(false);
+    // Multi-pane tree must trigger mergeAllDocumentFromSplitScreen
+    splitTreeState = { id: "root", children: [{ id: "s1", tabs: [] }, { id: "s2", tabs: [] }] };
+    await exported.toggleSplitCompare();
+    expect(splitMerged).toBe(true);
   });
 });

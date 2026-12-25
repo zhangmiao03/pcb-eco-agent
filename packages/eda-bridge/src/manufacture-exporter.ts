@@ -45,6 +45,7 @@ export interface SmtProductionPackResult {
   cplPreviewRows: string[][];
   orderUrls: SmtOrderTransferUrls;
   guide: SmtBeginnerOrderGuide;
+  notes?: string[];
   exportedAt: string;
 }
 
@@ -208,12 +209,21 @@ export function formatBeginnerOrderGuideMarkdown(
   return lines.join("\n");
 }
 
+interface EncodedManufactureFile {
+  name: string;
+  type: string;
+  base64?: string;
+  skipped?: boolean;
+  byteLength?: number;
+  reason?: string;
+}
+
 interface RawManufactureInvokeResult {
   projectName: string;
-  bom: { name: string; type: string; base64: string } | null;
-  cpl: { name: string; type: string; base64: string } | null;
-  gerber: { name: string; type: string; base64: string } | null;
-  interactiveBom: { name: string; type: string; base64: string } | null;
+  bom: EncodedManufactureFile | null;
+  cpl: EncodedManufactureFile | null;
+  gerber: EncodedManufactureFile | null;
+  interactiveBom: EncodedManufactureFile | null;
   orderUrls: SmtOrderTransferUrls;
 }
 
@@ -350,9 +360,37 @@ export async function exportSmtProductionPack(options: {
           throw new Error("当前工程未包含 PCB 文档，无法生成贴片坐标与 Gerber 文件。");
         }
 
+        const MAX_IPC_FILE_BYTES = 4500000;
         async function fileToEncoded(file, fallbackName) {
           if (!file) return null;
+          const size = typeof file.size === "number" ? file.size : 0;
+          if (size > MAX_IPC_FILE_BYTES) {
+            return {
+              name: file.name || fallbackName,
+              type: file.type || "application/octet-stream",
+              skipped: true,
+              byteLength: size,
+              reason:
+                fallbackName +
+                " 体积为 " +
+                (size / 1048576).toFixed(1) +
+                " MB，超过嘉立创 CLI 8MB IPC 通道限制，已自动跳过回传（可在嘉立创EDA「工具 → 交互式 BOM」直接导出）",
+            };
+          }
           const bytes = new Uint8Array(await file.arrayBuffer());
+          if (bytes.length > MAX_IPC_FILE_BYTES) {
+            return {
+              name: file.name || fallbackName,
+              type: file.type || "application/octet-stream",
+              skipped: true,
+              byteLength: bytes.length,
+              reason:
+                fallbackName +
+                " 体积为 " +
+                (bytes.length / 1048576).toFixed(1) +
+                " MB，超过嘉立创 CLI 8MB IPC 通道限制，已自动跳过回传",
+            };
+          }
           let bin = "";
           const chunk = 0x8000;
           for (let i = 0; i < bytes.length; i += chunk) {
@@ -361,6 +399,7 @@ export async function exportSmtProductionPack(options: {
           return {
             name: file.name || fallbackName,
             type: file.type || "application/octet-stream",
+            byteLength: bytes.length,
             base64: btoa(bin),
           };
         }
@@ -373,7 +412,7 @@ export async function exportSmtProductionPack(options: {
           const bomFile = await eda.pcb_ManufactureData.getBomFile("JLCPCB_BOM", "csv").catch(() => null);
           const cplFile = await eda.pcb_ManufactureData.getPickAndPlaceFile("JLCPCB_CPL.csv", "csv", "mm").catch(() => null);
           const gerberFile = await eda.pcb_ManufactureData.getGerberFile("JLCPCB_Gerber").catch(() => null);
-          const ibomFile = await eda.pcb_ManufactureData.getInteractiveBomFile("Interactive_BOM.html").catch(() => null);
+          const ibomFile = await eda.pcb_ManufactureData.getInteractiveBomFile("Interactive_BOM").catch(() => null);
 
           let orderUrls = { pcbOrderUrl: null, smtOrderUrl: null, lcscBomUrl: null };
           if (includeOrderUrls) {
@@ -472,13 +511,22 @@ export async function exportSmtProductionPack(options: {
       });
     }
 
+    const notes: string[] = [];
+    for (const entry of [raw.bom, raw.cpl, raw.gerber, raw.interactiveBom]) {
+      if (entry?.skipped && entry.reason) {
+        notes.push(entry.reason);
+      }
+    }
+
     const guide = buildBeginnerOrderGuide(options.diagnosticSummary);
     const projectName = raw.projectName || basename(sourcePath) || "JLCEDA-Project";
-    const guideMd = formatBeginnerOrderGuideMarkdown({
-      projectName,
-      guide,
-      orderUrls: raw.orderUrls,
-    });
+    const guideMd =
+      formatBeginnerOrderGuideMarkdown({
+        projectName,
+        guide,
+        orderUrls: raw.orderUrls,
+      }) +
+      (notes.length > 0 ? `\n## 5. 导出说明\n${notes.map((n) => `- ${n}`).join("\n")}\n` : "");
     const guideAbs = join(outDir, "JLCPCB_ORDER_GUIDE.md");
     const guideBuf = Buffer.from(guideMd, "utf8");
     writeFileSync(guideAbs, guideBuf);
@@ -501,6 +549,7 @@ export async function exportSmtProductionPack(options: {
       cplPreviewRows,
       orderUrls: raw.orderUrls,
       guide,
+      notes: notes.length > 0 ? notes : undefined,
       exportedAt: new Date().toISOString(),
     };
   } finally {

@@ -865,15 +865,63 @@ export async function clearLiveGuiHighlights(options: {
   const sessionId = options.sessionId ?? status.preferredUserSessionId ?? status.sessions[0]?.sessionId;
   if (!sessionId) throw new Error("未检测到嘉立创EDA实时窗口");
 
-  const res = await client.invoke<{ removed: boolean }>({
+  const res = await client.invoke<{ removed: boolean; clearedTabs?: number }>({
     sessionId,
     timeoutMs: 15_000,
     args: { tabId: options.tabId ?? null },
     code: `
-      const removed = Boolean(
-        await eda.dmt_EditorControl.removeIndicatorMarkers(__CLI__.args.tabId || undefined).catch(() => false),
-      );
-      return { removed };
+      const explicitTabId = __CLI__.args.tabId;
+      if (explicitTabId) {
+        const removed = Boolean(
+          await eda.dmt_EditorControl.removeIndicatorMarkers(explicitTabId).catch(() => false),
+        );
+        return { removed, clearedTabs: removed ? 1 : 0 };
+      }
+
+      const prevDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null);
+      const tabIds = new Set();
+      try {
+        const tree = await eda.dmt_EditorControl.getSplitScreenTree().catch(() => null);
+        const splitIds = [];
+        const walk = (node) => {
+          if (!node || typeof node !== "object") return;
+          if (Array.isArray(node.tabs)) {
+            for (const t of node.tabs) {
+              if (t && typeof t.tabId === "string" && t.tabId && (t.documentType === 1 || t.documentType === 3)) {
+                tabIds.add(t.tabId);
+              }
+            }
+          }
+          if (typeof node.id === "string" && node.id) splitIds.push(node.id);
+          if (Array.isArray(node.children)) node.children.forEach(walk);
+        };
+        walk(tree);
+        if (tabIds.size === 0 && splitIds.length > 0) {
+          for (const sid of splitIds) {
+            const tabs = (await eda.dmt_EditorControl.getTabsBySplitScreenId(sid).catch(() => [])) || [];
+            for (const t of tabs) {
+              if (t && typeof t.tabId === "string" && t.tabId && (t.documentType === 1 || t.documentType === 3)) {
+                tabIds.add(t.tabId);
+              }
+            }
+          }
+        }
+      } catch {}
+
+      let clearedTabs = 0;
+      try {
+        for (const tid of tabIds) {
+          await eda.dmt_EditorControl.activateDocument(tid).catch(() => false);
+          const ok = Boolean(await eda.dmt_EditorControl.removeIndicatorMarkers(tid).catch(() => false));
+          if (ok) clearedTabs++;
+        }
+        const activeOk = Boolean(await eda.dmt_EditorControl.removeIndicatorMarkers(undefined).catch(() => false));
+        return { removed: clearedTabs > 0 || activeOk, clearedTabs };
+      } finally {
+        if (prevDoc?.tabId) {
+          await eda.dmt_EditorControl.activateDocument(prevDoc.tabId).catch(() => false);
+        }
+      }
     `,
   });
 
@@ -946,6 +994,7 @@ export async function captureLiveCanvasPreview(options: {
 
       if (zoomToFit) {
         await eda.dmt_EditorControl.zoomToAllPrimitives(tabId).catch(() => false);
+        await new Promise((r) => setTimeout(r, 400));
       }
       const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
       if (!blob || blob.size === 0) {
@@ -1242,6 +1291,8 @@ export async function toggleLiveSplitScreen(options: {
 export interface LiveRayTracerPreviewResult {
   sessionId: string;
   available: boolean;
+  renderMode?: "raytracer" | "webgpu-3d";
+  engineInfo?: { engine?: string; fps?: number; ptNum?: number } | null;
   mimeType?: string;
   byteLength?: number;
   base64?: string;
@@ -1251,7 +1302,8 @@ export interface LiveRayTracerPreviewResult {
 }
 
 /**
- * Initialize JLCEDA PCB RayTracerEngine and capture a photorealistic 3D PNG preview if available.
+ * Open JLCEDA PCB 3D Preview, probe RayTracerEngine with a bounded timeout,
+ * and seamlessly fall back to live WebGPU 3D raster capture when raytracing is unavailable.
  */
 export async function captureLiveRayTracerImage(options: {
   sessionId?: string;
@@ -1271,7 +1323,7 @@ export async function captureLiveRayTracerImage(options: {
 
   const res = await client.invoke<Omit<LiveRayTracerPreviewResult, "sessionId">>({
     sessionId,
-    timeoutMs: 30_000,
+    timeoutMs: 35_000,
     args: { waitMs },
     code: `
       const { waitMs } = __CLI__.args;
@@ -1281,36 +1333,95 @@ export async function captureLiveRayTracerImage(options: {
         return {
           available: false,
           capturedAt: new Date().toISOString(),
-          reason: "当前工程暂无 PCB 文档，无法执行 3D 光追渲染",
+          reason: "当前工程暂无 PCB 文档，无法执行 3D 渲染预览",
         };
       }
-      const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid).catch(() => null);
-      if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000).catch(() => false);
-      await eda.pcb_RayTracerEngine.init().catch(() => false);
-      await new Promise((r) => eda.sys_Timer.setTimeoutTimer("rt-wait-" + Math.random(), waitMs, r));
-      const blob = await eda.pcb_RayTracerEngine.exportImage().catch(() => null);
-      if (!blob || !blob.size) {
+
+      const pcbTabId = await eda.dmt_EditorControl.openDocument(pcb.uuid).catch(() => null);
+      if (!pcbTabId) {
         return {
           available: false,
           capturedAt: new Date().toISOString(),
-          reason: "光追首帧尚未就绪（可先点击菜单打开 3D 预览后再导出）",
+          reason: "无法打开 PCB 文档以启动 3D 预览",
         };
       }
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      let bin = "";
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 15000).catch(() => false);
+
+      const previewTabId = await eda.dmt_EditorControl.openPcb3DPreview(pcbTabId).catch(() => null);
+      if (!previewTabId || typeof previewTabId !== "string") {
+        return {
+          available: false,
+          capturedAt: new Date().toISOString(),
+          reason: "无法打开 PCB 3D 预览标签页（请确认客户端版本支持 openPcb3DPreview）",
+        };
       }
-      const mimeType = blob.type || "image/png";
-      const base64 = btoa(bin);
+      await eda.dmt_EditorControl.waitForDocumentReady(previewTabId, 15000).catch(() => false);
+      await new Promise((r) => setTimeout(r, waitMs));
+
+      const engineInfo = await eda.pcb_3DPreview?.getEngineInfo?.().catch(() => null);
+
+      async function encodeBlob(blob) {
+        if (!blob || typeof blob.arrayBuffer !== "function" || !blob.size) return null;
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (bytes.length === 0) return null;
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        const mimeType = blob.type || "image/png";
+        const base64 = btoa(bin);
+        return {
+          mimeType,
+          byteLength: bytes.length,
+          base64,
+          dataUrl: "data:" + mimeType + ";base64," + base64,
+        };
+      }
+
+      // 1. Try photorealistic RayTracer with bounded race so unavailable/headless never hangs
+      const rtInit = await Promise.race([
+        eda.pcb_RayTracerEngine?.init?.()
+          .then((v) => ({ ok: v !== undefined }))
+          .catch(() => ({ ok: false })) ?? Promise.resolve({ ok: false }),
+        new Promise((r) => setTimeout(() => r({ ok: false, timeout: true }), 4000)),
+      ]);
+      if (rtInit && rtInit.ok) {
+        await new Promise((r) => setTimeout(r, Math.min(waitMs, 1500)));
+        const rtBlob = await Promise.race([
+          eda.pcb_RayTracerEngine?.exportImage?.().catch(() => null) ?? Promise.resolve(null),
+          new Promise((r) => setTimeout(() => r(null), 4000)),
+        ]);
+        const encodedRt = await encodeBlob(rtBlob);
+        if (encodedRt) {
+          return {
+            available: true,
+            renderMode: "raytracer",
+            engineInfo,
+            ...encodedRt,
+            capturedAt: new Date().toISOString(),
+          };
+        }
+      }
+
+      // 2. Fallback to live WebGPU 3D preview capture
+      const rasterBlob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(previewTabId).catch(() => null);
+      const encodedRaster = await encodeBlob(rasterBlob);
+      if (encodedRaster) {
+        return {
+          available: true,
+          renderMode: "webgpu-3d",
+          engineInfo,
+          ...encodedRaster,
+          capturedAt: new Date().toISOString(),
+        };
+      }
+
       return {
-        available: true,
-        mimeType,
-        byteLength: bytes.length,
-        base64,
-        dataUrl: "data:" + mimeType + ";base64," + base64,
+        available: false,
+        engineInfo,
         capturedAt: new Date().toISOString(),
+        reason: "3D 预览首帧尚未就绪，请稍后重试",
       };
     `,
   });
@@ -1320,7 +1431,7 @@ export async function captureLiveRayTracerImage(options: {
       sessionId,
       available: false,
       capturedAt: new Date().toISOString(),
-      reason: res.error?.message ?? "3D 光追预览导出失败",
+      reason: res.error?.message ?? "3D 实体预览导出失败",
     };
   }
   return { sessionId, ...res.value };
