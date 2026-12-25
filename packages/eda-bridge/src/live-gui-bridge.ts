@@ -140,17 +140,26 @@ export function parseLiveEdaSessionId(projectPath?: string): string | undefined 
 }
 
 /**
- * Prioritize an alive non-headless user GUI session over CLI headless sessions.
+ * Prioritize an alive non-headless GUI session (preferring a real opened .eprj3 over an empty "New Project" tab)
+ * over headless CLI sessions.
  */
 export function selectPreferredLiveSession(sessions: LiveEdaSessionSummary[]): LiveEdaSessionSummary | null {
   const alive = sessions.filter((s) => s.status === "alive");
   if (alive.length === 0) return null;
-  const userGui = alive.find((s) => s.origin === "user" && !s.headless);
-  if (userGui) return userGui;
+  const visible = alive.filter((s) => !s.headless);
+  if (visible.length > 0) {
+    const userWithProject = visible.find(
+      (s) => s.origin === "user" && (Boolean(s.path) || !/^New Project_/i.test(s.title ?? "")),
+    );
+    if (userWithProject) return userWithProject;
+    const anyVisibleWithPath = [...visible].reverse().find((s) => Boolean(s.path));
+    if (anyVisibleWithPath) return anyVisibleWithPath;
+    const anyVisibleUser = visible.find((s) => s.origin === "user");
+    if (anyVisibleUser) return anyVisibleUser;
+    return visible[visible.length - 1];
+  }
   const anyUser = alive.find((s) => s.origin === "user");
-  if (anyUser) return anyUser;
-  const anyGui = alive.find((s) => !s.headless);
-  return anyGui ?? alive[0];
+  return anyUser ?? alive[0];
 }
 
 /**

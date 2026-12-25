@@ -11,3 +11,4 @@ export * from "./universal-l2-resolver.js";
 export * from "./live-catalog-search.js";
 export * from "./live-pricing.js";
 export * from "./dfm-bridge.js";
+export * from "./live-canvas-copilot.js";

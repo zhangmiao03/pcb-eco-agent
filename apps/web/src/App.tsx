@@ -22,6 +22,7 @@ import { apiUrl, getApiBase, getInitialEmbedQuery } from "./apiBase";
 import { ArtifactDocPanel } from "./components/ArtifactDocPanel";
 import { ComposerDock } from "./components/ComposerDock";
 import { HarnessTurnCard } from "./components/HarnessTurnCard";
+import { LiveCanvasCopilotDock, type LiveUndoRecord } from "./components/LiveCanvasCopilotDock";
 import type {
   ApprovalResolutionDecision,
   BomDiagnosticReport,
@@ -45,7 +46,11 @@ function computeContextualFollowups(
   activeConv: ConversationSummary | null,
   artifacts: HarnessArtifact[],
 ): { pills: string[]; isLiveEmptyCanvas: boolean } {
-  const isLiveSession = Boolean(activeConv?.projectPath.startsWith("live-eda://"));
+  const isLiveSession = Boolean(
+    activeConv?.projectPath.startsWith("live-eda://") ||
+      activeConv?.caseHint === "live-eda" ||
+      activeConv?.title.startsWith("实时直连"),
+  );
   const bomArt = [...artifacts].reverse().find((a) => a.kind === "bom_diff");
   const bomReport = bomArt?.payload as BomDiagnosticReport | undefined;
 
@@ -108,10 +113,14 @@ export function App() {
   const [raytracing, setRaytracing] = useState(false);
   const [raytracePreview, setRaytracePreview] = useState<{
     available: boolean;
+    renderMode?: "raytracer" | "webgpu-3d";
     dataUrl?: string;
     reason?: string;
     capturedAt?: string;
   } | null>(null);
+  const [boundLiveSessionId, setBoundLiveSessionId] = useState<string | null>(null);
+  const [hostProjectName, setHostProjectName] = useState<string | undefined>(undefined);
+  const [lastLiveUndo, setLastLiveUndo] = useState<LiveUndoRecord | null>(null);
   const liveSelKeyRef = useRef("");
   const panelRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
 
@@ -594,15 +603,25 @@ export function App() {
     await fetchBootstrap();
   }
 
-  const handleAttachLiveEda = useCallback(async () => {
+  const handleAttachLiveEda = useCallback(async (overrideSessionId?: string) => {
     setAttachingLiveEda(true);
     setHighlightMessage(null);
     try {
+      let detectedHostName = hostProjectName;
+      if (!overrideSessionId && typeof window.eda?.dmt_Project?.getCurrentProjectInfo === "function") {
+        const info = await window.eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+        const name = (info?.friendlyName || info?.name || "").trim();
+        if (name) {
+          detectedHostName = name;
+          setHostProjectName(name);
+        }
+      }
       const resp = await fetch(apiUrl("/api/v1/eda/attach"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: overrideSessionId ?? (detectedHostName ? undefined : liveEdaStatus?.preferredUserSessionId ?? undefined),
+          hostProjectName: overrideSessionId ? undefined : detectedHostName,
           target: "smt-costdown",
           capturePreview: true,
           runVisualAudit: true,
@@ -620,9 +639,13 @@ export function App() {
       }
       const data = (await resp.json()) as {
         conversation: ConversationSummary;
+        liveSessionId?: string;
+        friendlyName?: string;
         isEmptyCanvas?: boolean;
         bomPartsCount?: number;
       };
+      if (data.liveSessionId) setBoundLiveSessionId(data.liveSessionId);
+      if (data.friendlyName) setHostProjectName(data.friendlyName);
       const isEmpty = Boolean(data.isEmptyCanvas || data.bomPartsCount === 0);
       setActiveConvId(data.conversation.conversation_id);
       await fetchConversationDetail(
@@ -641,6 +664,7 @@ export function App() {
     baseUrlOverride,
     effort,
     fetchConversationDetail,
+    hostProjectName,
     initialQuery.embedMode,
     liveEdaStatus?.preferredUserSessionId,
     modelOverride,
@@ -667,6 +691,9 @@ export function App() {
     liveEdaStatus?.preferredUserSessionId,
   ]);
 
+  const effectiveLiveSessionId =
+    boundLiveSessionId ?? liveEdaStatus?.preferredUserSessionId ?? undefined;
+
   async function handleHighlightLiveCanvas(
     items: Array<{ designator: string; level: "error" | "warn" | "info" | "converged" | "l2" }>,
     canvas: "schematic" | "pcb" = "schematic",
@@ -678,7 +705,7 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: effectiveLiveSessionId,
           items,
           canvas,
           zoom: true,
@@ -718,7 +745,7 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: effectiveLiveSessionId,
           clearOnly: true,
         }),
       });
@@ -728,7 +755,10 @@ export function App() {
     }
   }
 
-  async function handleLocateLiveDesignator(designator: string) {
+  async function handleLocateLiveDesignator(
+    designator: string,
+    canvas: "schematic" | "pcb" = "schematic",
+  ) {
     setHighlighting(true);
     setHighlightMessage(null);
     try {
@@ -736,9 +766,9 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: effectiveLiveSessionId,
           designator,
-          canvas: "schematic",
+          canvas,
         }),
       });
       const data = (await resp.json()) as {
@@ -765,7 +795,7 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: effectiveLiveSessionId,
           mode,
           openInEda: true,
         }),
@@ -900,7 +930,7 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: effectiveLiveSessionId,
           mode: nextMode,
         }),
       });
@@ -919,12 +949,18 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: liveEdaStatus?.preferredUserSessionId ?? undefined,
+          sessionId: effectiveLiveSessionId,
         }),
       });
       if (!resp.ok) return;
       const data = (await resp.json()) as {
-        result?: { available: boolean; dataUrl?: string; reason?: string; capturedAt?: string };
+        result?: {
+          available: boolean;
+          renderMode?: "raytracer" | "webgpu-3d";
+          dataUrl?: string;
+          reason?: string;
+          capturedAt?: string;
+        };
       };
       if (data.result) setRaytracePreview(data.result);
     } finally {
@@ -1381,6 +1417,28 @@ export function App() {
                 </div>
               )}
 
+              {embedMode && effectiveLiveSessionId && (
+                <LiveCanvasCopilotDock
+                  sessionId={effectiveLiveSessionId}
+                  hostProjectName={hostProjectName}
+                  projectTitle={hostProjectName ?? "当前嘉立创画布"}
+                  isEmptyCanvas={true}
+                  bomReport={null}
+                  embedMode={true}
+                  splitActive={splitActive}
+                  raytracing={raytracing}
+                  raytracePreview={raytracePreview}
+                  lastUndo={lastLiveUndo}
+                  onUndoChange={setLastLiveUndo}
+                  onRefreshLive={handleAttachLiveEda}
+                  onToggleSplit={handleToggleSplitScreen}
+                  onCapture3D={handleCaptureRayTracer}
+                  onLocateDesignator={handleLocateLiveDesignator}
+                  onHighlightItems={handleHighlightLiveCanvas}
+                  onClearHighlights={handleClearLiveHighlights}
+                />
+              )}
+
               {liveDrcStrip}
               {liveSelectionStrip}
 
@@ -1524,6 +1582,39 @@ export function App() {
 
             <div className="surface-scroll">
               <div className="center-col msg-list">
+                {effectiveLiveSessionId &&
+                  (embedMode ||
+                    activeConv?.projectPath.startsWith("live-eda://") ||
+                    activeConv?.caseHint === "live-eda" ||
+                    activeConv?.title.startsWith("实时直连")) && (
+                    <LiveCanvasCopilotDock
+                      sessionId={effectiveLiveSessionId}
+                      hostProjectName={hostProjectName}
+                      projectTitle={
+                        hostProjectName ??
+                        activeConv?.title.replace(/^实时直连\s*·\s*/, "") ??
+                        "嘉立创实时窗口"
+                      }
+                      isEmptyCanvas={isLiveEmptyCanvas}
+                      bomReport={
+                        ([...artifacts].reverse().find((a) => a.kind === "bom_diff")?.payload as
+                          | BomDiagnosticReport
+                          | undefined) ?? null
+                      }
+                      embedMode={embedMode}
+                      splitActive={splitActive}
+                      raytracing={raytracing}
+                      raytracePreview={raytracePreview}
+                      lastUndo={lastLiveUndo}
+                      onUndoChange={setLastLiveUndo}
+                      onRefreshLive={handleAttachLiveEda}
+                      onToggleSplit={handleToggleSplitScreen}
+                      onCapture3D={handleCaptureRayTracer}
+                      onLocateDesignator={handleLocateLiveDesignator}
+                      onHighlightItems={handleHighlightLiveCanvas}
+                      onClearHighlights={handleClearLiveHighlights}
+                    />
+                  )}
                 {(activeConv?.messages ?? []).map((m) => {
                   if (m.role === "user") {
                     return (

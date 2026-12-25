@@ -55,6 +55,13 @@ declare global {
         ) => void;
         removeEventListener?: (id: string) => void | Promise<boolean>;
       };
+      dmt_Project?: {
+        getCurrentProjectInfo?: () => Promise<{
+          uuid?: string;
+          friendlyName?: string;
+          name?: string;
+        } | null>;
+      };
       dmt_SelectControl?: {
         getCurrentDocumentInfo?: () => Promise<{
           documentType?: number;

@@ -24,6 +24,7 @@ import {
 } from "@pcb-eco/core";
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
+  applyLiveL1CostdownOnCanvas,
   auditProjectDfm,
   captureLiveCanvasPreview,
   captureLiveRayTracerImage,
@@ -35,11 +36,15 @@ import {
   highlightLiveGuiComponents,
   listLiveEdaSessions,
   locateLiveGuiComponent,
+  matchHostLiveSession,
+  openDemoBoardInLiveEda,
+  placeLiveCatalogComponentOnCanvas,
   quoteBomReplacementDelta,
   readEprj3Project,
   searchJlcCatalog,
   toggleLiveSplitScreen,
   triggerLiveJlcOrder,
+  undoLiveCanvasAction,
   verifyThreeWayConsistency,
 } from "@pcb-eco/eda-bridge";
 
@@ -897,8 +902,16 @@ export async function startWorkbenchServer(options: {
 
       if (method === "POST" && pathname === "/api/v1/eda/attach") {
         const body = await readJsonBody(req);
+        let resolvedSessionId = typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : undefined;
+        if (!resolvedSessionId && typeof body.hostProjectName === "string" && body.hostProjectName.trim()) {
+          const liveStatus = await listLiveEdaSessions();
+          const matched = matchHostLiveSession(liveStatus.sessions, {
+            hostProjectName: body.hostProjectName.trim(),
+          });
+          if (matched) resolvedSessionId = matched.sessionId;
+        }
         const attached = await harness.attachLiveEdaConversation({
-          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          sessionId: resolvedSessionId,
           target: (body.target as EcoVariantTarget | undefined) ?? "smt-costdown",
           capturePreview: body.capturePreview !== false,
           runVisualAudit: body.runVisualAudit !== false,
@@ -1118,6 +1131,61 @@ export async function startWorkbenchServer(options: {
         const result = await captureLiveRayTracerImage({
           sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
         });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/place-part") {
+        const body = await readJsonBody(req);
+        const lcscId = String(body.lcscId ?? "").trim();
+        if (!lcscId) {
+          sendJson(res, 400, { error: "Missing lcscId" });
+          return;
+        }
+        const result = await placeLiveCatalogComponentOnCanvas({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          hostProjectName: typeof body.hostProjectName === "string" ? body.hostProjectName : undefined,
+          lcscId,
+          designator: typeof body.designator === "string" ? body.designator : undefined,
+          count: typeof body.count === "number" ? body.count : 1,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/apply-live-l1") {
+        const body = await readJsonBody(req);
+        const result = await applyLiveL1CostdownOnCanvas({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          hostProjectName: typeof body.hostProjectName === "string" ? body.hostProjectName : undefined,
+          target: (body.target as EcoVariantTarget | undefined) ?? "smt-costdown",
+          designators: Array.isArray(body.designators) ? body.designators.map(String) : undefined,
+          syncPcb: body.syncPcb !== false,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/undo-live") {
+        const body = await readJsonBody(req);
+        const backupId = String(body.backupId ?? "").trim();
+        if (!backupId) {
+          sendJson(res, 400, { error: "Missing backupId" });
+          return;
+        }
+        const result = await undoLiveCanvasAction({
+          backupId,
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          hostProjectName: typeof body.hostProjectName === "string" ? body.hostProjectName : undefined,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/open-demo") {
+        const body = await readJsonBody(req);
+        const boardId = body.boardId === "case02" ? "case02" : "case01";
+        const result = await openDemoBoardInLiveEda({ boardId });
         sendJson(res, 200, { result });
         return;
       }

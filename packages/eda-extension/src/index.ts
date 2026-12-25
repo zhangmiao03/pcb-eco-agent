@@ -273,7 +273,7 @@ export async function toggleSplitCompare(): Promise<void> {
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.5（嘉立创EDA AI 生态热身赛）",
+      "PCB ECO Agent v0.1.6（嘉立创EDA AI 生态热身赛）",
       "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
       "",
       "使用前提：",

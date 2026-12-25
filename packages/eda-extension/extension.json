@@ -3,7 +3,7 @@
   "uuid": "9cb8e2514bc74a09a6444a4b3618c201",
   "displayName": "PCB ECO Agent · 供应链齐套与改图助手",
   "description": "面向嘉立创EDA专业版的供应链基础库降本、缺货芯片非P2P跨型号重构与一键投产下单 Agent 侧栏助手",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "publisher": "zhangmiao03",
   "engines": {
     "eda": ">=2.2.0"
