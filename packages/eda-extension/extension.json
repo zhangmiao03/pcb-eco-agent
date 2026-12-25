@@ -2,8 +2,8 @@
   "name": "pcb-eco-agent",
   "uuid": "9cb8e2514bc74a09a6444a4b3618c201",
   "displayName": "PCB ECO Agent · 供应链齐套与改图助手",
-  "description": "面向嘉立创EDA专业版的供应链基础库降本、缺货芯片非P2P跨型号重构与一键投产下单 Agent 侧栏助手",
-  "version": "0.1.6",
+  "description": "面向嘉立创EDA专业版的BOM基础库扫描定位、分屏/3D预览、一键下单与AI供应链改图副驾驶（开箱支持离线原生模式，配合本地服务解锁AI实时库存与L1/L2当面改图）",
+  "version": "0.2.0",
   "publisher": "zhangmiao03",
   "engines": {
     "eda": ">=2.2.0"

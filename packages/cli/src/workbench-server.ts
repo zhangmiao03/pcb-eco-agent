@@ -25,6 +25,7 @@ import {
 import { PcbEcoHarnessEngine } from "./harness-engine.js";
 import {
   applyLiveL1CostdownOnCanvas,
+  applyLiveL2ReplaceOnCanvas,
   auditProjectDfm,
   captureLiveCanvasPreview,
   captureLiveRayTracerImage,
@@ -1160,6 +1161,30 @@ export async function startWorkbenchServer(options: {
           hostProjectName: typeof body.hostProjectName === "string" ? body.hostProjectName : undefined,
           target: (body.target as EcoVariantTarget | undefined) ?? "smt-costdown",
           designators: Array.isArray(body.designators) ? body.designators.map(String) : undefined,
+          syncPcb: body.syncPcb !== false,
+        });
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/v1/eda/apply-live-l2") {
+        const body = await readJsonBody(req);
+        const candidateLcscId = String(body.candidateLcscId ?? "").trim();
+        if (!candidateLcscId) {
+          sendJson(res, 400, { error: "Missing candidateLcscId" });
+          return;
+        }
+        const result = await applyLiveL2ReplaceOnCanvas({
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
+          hostProjectName: typeof body.hostProjectName === "string" ? body.hostProjectName : undefined,
+          candidateLcscId,
+          targetDesignator:
+            typeof body.targetDesignator === "string" && body.targetDesignator.trim()
+              ? body.targetDesignator.trim()
+              : undefined,
+          overrideVinV: typeof body.overrideVinV === "number" ? body.overrideVinV : undefined,
+          overrideVoutV: typeof body.overrideVoutV === "number" ? body.overrideVoutV : undefined,
+          requiredTempMaxC: typeof body.requiredTempMaxC === "number" ? body.requiredTempMaxC : undefined,
           syncPcb: body.syncPcb !== false,
         });
         sendJson(res, 200, { result });

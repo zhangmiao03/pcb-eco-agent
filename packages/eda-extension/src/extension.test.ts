@@ -38,7 +38,14 @@ describe("JLCEDA Pro companion extension (.eext)", () => {
 
     const iframeHtml = readFileSync(join(PKG_ROOT, "iframe", "index.html"), "utf8");
     expect(iframeHtml).toContain("/api/v1/embed-assets");
+    expect(iframeHtml).toContain("scanNativeBoard");
+    expect(iframeHtml).toContain("离线原生模式");
     expect(iframeHtml).not.toContain('createElement("iframe")');
+
+    // Store compliance check: zero phone numbers or personal secrets inside packaged readme/json
+    const readme = readFileSync(join(PKG_ROOT, "README.md"), "utf8");
+    expect(readme).not.toMatch(/1[3-9]\d{9}/);
+    expect(readme).not.toMatch(/sk-[a-zA-Z0-9]{16,}/);
   });
 
   it("exposes all registerFn handlers via edaEsbuildExportName and drives SYS_IFrame + SelectControl", async () => {

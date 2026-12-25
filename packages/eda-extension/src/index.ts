@@ -273,12 +273,12 @@ export async function toggleSplitCompare(): Promise<void> {
 export function aboutPcbEcoAgent(): void {
   eda.sys_Dialog?.showInformationMessage?.(
     [
-      "PCB ECO Agent v0.1.6（嘉立创EDA AI 生态热身赛）",
-      "定位：极薄伴侣侧栏外壳，底层 100% 驱动本地 :3180 Harness 与 LCEDA-Pro CLI。",
+      "PCB ECO Agent v0.2.0（嘉立创EDA AI 生态热身赛）",
+      "定位：开箱支持离线原生 BOM 扫描/位号定位/高亮/分屏/3D/下单，连接本地 :3180 服务可解锁完整 AI 对话、实时库存与 L1/L2 当面改图。",
       "",
-      "使用前提：",
-      "1. 在终端运行：pnpm workbench（监听 http://localhost:3180）",
-      "2. 在「高级 (A) → 扩展管理器... → 配置」中勾选本插件的「允许外部交互」与「显示在顶部菜单」",
+      "进阶 AI 模式使用步骤：",
+      "1. 在「高级 (A) → 扩展管理器... → 配置」中勾选「允许外部交互」",
+      "2. 在开源仓库根目录运行：pnpm workbench（监听 http://localhost:3180）",
     ].join("\n"),
     "关于 PCB ECO Agent",
   );

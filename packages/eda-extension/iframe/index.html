@@ -5,83 +5,195 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PCB ECO Agent</title>
     <style id="eco-setup-style">
-      .eco-setup-wrap {
-        box-sizing: border-box;
+      * { box-sizing: border-box; }
+      body {
         margin: 0;
-        padding: 20px;
-        width: 100%;
-        height: 100vh;
+        background: #f8fafc;
+        color: #18181b;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      }
+      .eco-wrap {
+        padding: 12px;
         display: flex;
         flex-direction: column;
-        justify-content: center;
-        gap: 14px;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+        gap: 10px;
+        min-height: 100vh;
+      }
+      .eco-card {
         background: #ffffff;
-        color: #18181b;
-      }
-      .eco-setup-card {
         border: 1px solid #e4e4e7;
-        border-radius: 14px;
-        padding: 16px;
-        background: #fafafa;
+        border-radius: 11px;
+        padding: 11px 12px;
       }
-      .eco-setup-title {
-        font-size: 16px;
-        font-weight: 700;
-        margin: 0 0 6px;
-      }
-      .eco-setup-sub {
-        font-size: 12.5px;
-        color: #52525b;
-        margin: 0 0 12px;
-        line-height: 1.5;
-      }
-      .eco-setup-card ol {
-        margin: 0 0 12px;
-        padding-left: 18px;
-        font-size: 12.5px;
-        color: #3f3f46;
-        line-height: 1.6;
-      }
-      .eco-setup-card code {
-        background: #e4e4e7;
-        padding: 1px 6px;
-        border-radius: 4px;
-        font-size: 12px;
-      }
-      .eco-setup-btn-row {
+      .eco-head {
         display: flex;
-        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
         gap: 8px;
       }
-      .eco-setup-btn {
-        border: 0;
+      .eco-brand {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 13.5px;
+        font-weight: 700;
+      }
+      .eco-badge {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: #ecfdf5;
+        color: #047857;
+        border: 1px solid #a7f3d0;
+        white-space: nowrap;
+      }
+      .eco-badge.warn {
+        background: #fffbeb;
+        color: #92400e;
+        border-color: #fde68a;
+      }
+      .eco-sub {
+        font-size: 11.5px;
+        color: #52525b;
+        margin: 5px 0 0;
+        line-height: 1.5;
+      }
+      .eco-kpis {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .eco-kpi {
+        background: #fafafa;
+        border: 1px solid #ececef;
         border-radius: 8px;
-        background: #18181b;
-        color: #ffffff;
-        padding: 8px 14px;
-        font-size: 13px;
-        font-weight: 500;
-        cursor: pointer;
+        padding: 6px 8px;
       }
-      .eco-setup-btn:hover {
-        background: #27272a;
+      .eco-kpi-label { font-size: 10px; color: #71717a; }
+      .eco-kpi-val { font-size: 14px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .eco-kpi-val.ok { color: #16a34a; }
+      .eco-kpi-val.warn { color: #b45309; }
+      .eco-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 8px;
       }
-      .eco-setup-btn.secondary {
-        background: #f4f4f5;
-        color: #18181b;
+      .eco-btn {
         border: 1px solid #d4d4d8;
+        border-radius: 7px;
+        background: #ffffff;
+        color: #18181b;
+        padding: 5px 9px;
+        font-size: 11.5px;
+        font-weight: 550;
+        cursor: pointer;
+        line-height: 1.3;
       }
-      .eco-setup-btn.secondary:hover {
+      .eco-btn:hover:not(:disabled) { background: #f4f4f5; border-color: #a1a1aa; }
+      .eco-btn.primary { background: #18181b; color: #ffffff; border-color: #18181b; }
+      .eco-btn.primary:hover:not(:disabled) { background: #27272a; }
+      .eco-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+      .eco-banner {
+        font-size: 11.5px;
+        line-height: 1.45;
+        padding: 6px 9px;
+        border-radius: 8px;
+        background: #f0fdf4;
+        border: 1px solid #bbf7d0;
+        color: #166534;
+      }
+      .eco-banner.warn {
+        background: #fef2f2;
+        border-color: #fecaca;
+        color: #991b1b;
+      }
+      .eco-banner.info {
+        background: #f4f4f5;
+        border-color: #e4e4e7;
+        color: #3f3f46;
+      }
+      .eco-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 7px;
+        max-height: 170px;
+        overflow-y: auto;
+      }
+      .eco-chip {
+        border: 1px solid #e4e4e7;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #18181b;
+        padding: 3px 7px;
+        font-size: 11px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .eco-chip.ext { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+      .eco-chip.basic { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+      .eco-chip:hover { border-color: #18181b; }
+      .eco-quick-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 7px;
+      }
+      .eco-quick {
+        border: 1px solid #e4e4e7;
+        border-radius: 8px;
+        background: #fafafa;
+        padding: 6px 8px;
+        text-align: left;
+        cursor: pointer;
+        font-size: 11px;
+        color: #18181b;
+      }
+      .eco-quick:hover { background: #ffffff; border-color: #18181b; }
+      .eco-quick small { display: block; color: #71717a; font-size: 10px; margin-top: 2px; }
+      .eco-section-title {
+        font-size: 12px;
+        font-weight: 650;
+        color: #27272a;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .eco-card code {
         background: #e4e4e7;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 11px;
+      }
+      .eco-details summary {
+        cursor: pointer;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #3f3f46;
+      }
+      .eco-details ol {
+        margin: 6px 0 8px;
+        padding-left: 17px;
+        font-size: 11.5px;
+        color: #52525b;
+        line-height: 1.55;
       }
     </style>
   </head>
   <body>
-    <div id="root" class="eco-setup-wrap">
-      <div class="eco-setup-card">
-        <div class="eco-setup-title">正在连接 PCB ECO Agent 本地工作台...</div>
-        <div class="eco-setup-sub">检测 <code>http://localhost:3180/api/v1/embed-assets</code></div>
+    <div id="root" class="eco-wrap">
+      <div class="eco-card">
+        <div class="eco-head">
+          <div class="eco-brand">PCB ECO Agent</div>
+          <span class="eco-badge">初始化中</span>
+        </div>
+        <p class="eco-sub">正在检测当前画布与本地 AI 副驾驶服务 (<code>http://localhost:3180</code>)...</p>
       </div>
     </div>
 
@@ -89,6 +201,24 @@
       (function () {
         var root = document.getElementById("root");
         var BASE_URL = "http://localhost:3180";
+
+        // Embedded curated JLCPCB Basic Part LCSC IDs for 100% offline zero-dependency mode
+        var KNOWN_BASIC_IDS = {
+          C25744: 1, C25804: 1, C25803: 1, C31850: 1, C25819: 1, C22809: 1, C21190: 1,
+          C22775: 1, C25879: 1, C25900: 1, C25905: 1, C25917: 1, C25794: 1, C25741: 1,
+          C23153: 1, C23234: 1, C11702: 1, C17414: 1, C25076: 1, C25087: 1, C1525: 1,
+          C14663: 1, C15849: 1, C19702: 1, C15850: 1, C307331: 1, C440198: 1, C1589: 1,
+          C1591: 1, C1644: 1, C1710: 1, C1555: 1, C1588: 1, C6186: 1, C2286: 1, C2288: 1,
+          C2290: 1, C2297: 1, C2150: 1, C81598: 1, C20917: 1, C15127: 1, C8545: 1,
+          C173752: 1, C25790: 1, C23186: 1, C25111: 1
+        };
+
+        var QUICK_BASIC_PARTS = [
+          { lcscId: "C6186", name: "AMS1117-3.3", desc: "3.3V 1A LDO · SOT-223" },
+          { lcscId: "C25744", name: "10kΩ ±1%", desc: "0402 基础库电阻" },
+          { lcscId: "C1525", name: "100nF 50V", desc: "0402 基础库电容" },
+          { lcscId: "C19702", name: "10uF 10V", desc: "0603 基础库电容" }
+        ];
 
         function consumeSelectedDesignators() {
           try {
@@ -108,53 +238,462 @@
           return "";
         }
 
-        function openInBrowser(targetUrl) {
+        function openExternal(url) {
           try {
-            if (
-              typeof eda !== "undefined" &&
-              eda &&
-              eda.sys_Window &&
-              typeof eda.sys_Window.open === "function"
-            ) {
-              eda.sys_Window.open(targetUrl);
+            if (typeof eda !== "undefined" && eda && eda.sys_Window && typeof eda.sys_Window.open === "function") {
+              eda.sys_Window.open(url);
               return;
             }
           } catch (e) {}
-          try {
-            window.open(targetUrl, "_blank");
-          } catch (e) {}
+          try { window.open(url, "_blank"); } catch (e) {}
         }
 
-        function renderOffline(reason) {
-          root.className = "eco-setup-wrap";
-          root.innerHTML =
-            '<div class="eco-setup-card">' +
-            '<h3 class="eco-setup-title">未连接到本地 PCB ECO Agent 服务</h3>' +
-            '<p class="eco-setup-sub">' +
-            (reason || "无法访问 http://localhost:3180") +
-            "</p>" +
-            "<ol>" +
-            "<li>在嘉立创EDA「高级 (A) → 扩展管理器... → 配置」中勾选本扩展的 <strong>允许外部交互</strong> 与 <strong>显示在顶部菜单</strong></li>" +
-            "<li>在项目根目录终端运行 <code>pnpm workbench</code> 启动本地 <code>:3180</code> Harness 服务</li>" +
-            "</ol>" +
-            '<div class="eco-setup-btn-row">' +
-            '<button id="retryBtn" class="eco-setup-btn" type="button">重新检测连接</button>' +
-            '<button id="openBrowserBtn" class="eco-setup-btn secondary" type="button">在系统浏览器打开</button>' +
-            "</div>" +
-            "</div>";
-          var btn = document.getElementById("retryBtn");
-          if (btn) btn.addEventListener("click", checkAndMount);
-          var browserBtn = document.getElementById("openBrowserBtn");
-          if (browserBtn) {
-            browserBtn.addEventListener("click", function () {
-              openInBrowser(BASE_URL + "/?embed=eda&autoAttach=1");
-            });
+        function esc(s) {
+          return String(s == null ? "" : s)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+        }
+
+        function getEda() {
+          return typeof eda !== "undefined" && eda ? eda : null;
+        }
+
+        function collectSplitInfo(tree) {
+          var tabIds = [];
+          var seen = {};
+          var leafCount = 0;
+          function walk(node) {
+            if (!node || typeof node !== "object") return;
+            if (Array.isArray(node.tabs)) {
+              for (var i = 0; i < node.tabs.length; i++) {
+                var t = node.tabs[i];
+                var okDoc = t && (t.documentType === undefined || t.documentType === 1 || t.documentType === 3);
+                if (t && typeof t.tabId === "string" && t.tabId && okDoc && !seen[t.tabId]) {
+                  seen[t.tabId] = 1;
+                  tabIds.push(t.tabId);
+                }
+              }
+            }
+            if (Array.isArray(node.children) && node.children.length > 0) {
+              for (var j = 0; j < node.children.length; j++) walk(node.children[j]);
+            } else if (typeof node.id === "string" || Array.isArray(node.tabs)) {
+              leafCount++;
+            }
           }
+          walk(tree);
+          return { leafCount: leafCount, tabIds: tabIds };
+        }
+
+        // ---- Standalone Zero-Dependency Native JLCEDA Mode (runs 100% offline via eda.*) ----
+        var standaloneState = {
+          projectName: "未检测到打开的工程",
+          parts: [],
+          banner: null,
+          orderUrl: null,
+          copied: false,
+          busy: false
+        };
+
+        async function scanNativeBoard() {
+          var api = getEda();
+          if (!api) {
+            standaloneState.projectName = "浏览器预览模式";
+            standaloneState.parts = [];
+            standaloneState.banner = { kind: "info", text: "请在嘉立创EDA专业版内打开本扩展以直接读写画布，或启动本地 :3180 服务。" };
+            renderStandalone();
+            return;
+          }
+          try {
+            var proj = api.dmt_Project && api.dmt_Project.getCurrentProjectInfo
+              ? await api.dmt_Project.getCurrentProjectInfo().catch(function () { return null; })
+              : null;
+            standaloneState.projectName = (proj && (proj.friendlyName || proj.name)) || "当前嘉立创工程";
+
+            var rawComps = api.sch_PrimitiveComponent && api.sch_PrimitiveComponent.getAll
+              ? (await api.sch_PrimitiveComponent.getAll().catch(function () { return []; })) || []
+              : [];
+
+            var parts = [];
+            for (var i = 0; i < rawComps.length; i++) {
+              var c = rawComps[i];
+              if (!c) continue;
+              var des = typeof c.getState_Designator === "function" ? String(c.getState_Designator() || "").trim() : "";
+              if (!des || des.indexOf("#") === 0) continue;
+              var addBom = typeof c.getState_AddIntoBom === "function" ? c.getState_AddIntoBom() : true;
+              if (addBom === false) continue;
+              var pid = typeof c.getState_PrimitiveId === "function" ? String(c.getState_PrimitiveId() || "") : "";
+              var x = typeof c.getState_X === "function" ? Number(c.getState_X()) || 0 : 0;
+              var y = typeof c.getState_Y === "function" ? Number(c.getState_Y()) || 0 : 0;
+              var props = typeof c.getState_OtherProperty === "function" ? (c.getState_OtherProperty() || {}) : {};
+              var name = typeof c.getState_Name === "function" ? String(c.getState_Name() || "") : "";
+              var cid = String(props["Supplier Part"] || props["LCSC Part"] || "").trim().toUpperCase();
+              var rawClass = String(props["JLCPCB Part Class"] || props["Part Class"] || "").trim();
+              var isBasic = /basic/i.test(rawClass) || Boolean(cid && KNOWN_BASIC_IDS[cid]);
+              parts.push({
+                designator: des,
+                primitiveId: pid,
+                lcscId: cid,
+                name: name || String(props["Manufacturer Part"] || props["Value"] || des),
+                x: x,
+                y: y,
+                isBasic: isBasic
+              });
+            }
+            parts.sort(function (a, b) { return a.designator.localeCompare(b.designator, undefined, { numeric: true }); });
+            standaloneState.parts = parts;
+          } catch (err) {
+            standaloneState.banner = { kind: "warn", text: "读取当前画布失败：" + (err && err.message ? err.message : String(err)) };
+          }
+          renderStandalone();
+        }
+
+        async function standaloneLocate(part) {
+          var api = getEda();
+          if (!api) return;
+          try {
+            if (api.sch_SelectControl && api.sch_SelectControl.doSelectPrimitives && part.primitiveId) {
+              await api.sch_SelectControl.doSelectPrimitives([part.primitiveId]).catch(function () {});
+            }
+            if (api.dmt_EditorControl) {
+              await api.dmt_EditorControl.removeIndicatorMarkers().catch(function () {});
+              await api.dmt_EditorControl.generateIndicatorMarkers(
+                [{ type: "circle", x: part.x, y: part.y, r: 62 }],
+                { r: 37, g: 99, b: 235, alpha: 1 },
+                2.5,
+                false
+              ).catch(function () {});
+              if (api.dmt_EditorControl.zoomToSelectedPrimitives) {
+                await api.dmt_EditorControl.zoomToSelectedPrimitives().catch(function () {});
+              }
+            }
+            standaloneState.banner = {
+              kind: "ok",
+              text: "✓ 已缩放定位到 " + part.designator + "（" + part.name + (part.lcscId ? " · " + part.lcscId : "") + "）"
+            };
+          } catch (err) {
+            standaloneState.banner = { kind: "warn", text: "定位失败：" + String(err) };
+          }
+          renderStandalone();
+        }
+
+        async function standaloneHighlightExtended() {
+          var api = getEda();
+          if (!api || !api.dmt_EditorControl) return;
+          var ext = standaloneState.parts.filter(function (p) { return !p.isBasic; });
+          if (ext.length === 0) {
+            standaloneState.banner = { kind: "info", text: "当前原理图所有已识别器件均为立创基础库。" };
+            renderStandalone();
+            return;
+          }
+          var shapes = ext.map(function (p) { return { type: "circle", x: p.x, y: p.y, r: 58 }; });
+          await api.dmt_EditorControl.removeIndicatorMarkers().catch(function () {});
+          await api.dmt_EditorControl.generateIndicatorMarkers(
+            shapes,
+            { r: 245, g: 158, b: 11, alpha: 1 },
+            2.2,
+            false
+          ).catch(function () {});
+          if (api.dmt_EditorControl.zoomToAllPrimitives) {
+            await api.dmt_EditorControl.zoomToAllPrimitives().catch(function () {});
+          }
+          standaloneState.banner = { kind: "ok", text: "✓ 已在原理图用橙色圆圈标出 " + ext.length + " 颗非基础库器件" };
+          renderStandalone();
+        }
+
+        async function standaloneClearMarkers() {
+          var api = getEda();
+          if (!api || !api.dmt_EditorControl) return;
+          var prev = api.dmt_SelectControl && api.dmt_SelectControl.getCurrentDocumentInfo
+            ? await api.dmt_SelectControl.getCurrentDocumentInfo().catch(function () { return null; })
+            : null;
+          var tree = api.dmt_EditorControl.getSplitScreenTree
+            ? await api.dmt_EditorControl.getSplitScreenTree().catch(function () { return null; })
+            : null;
+          var info = collectSplitInfo(tree);
+          for (var i = 0; i < info.tabIds.length; i++) {
+            if (api.dmt_EditorControl.activateDocument) {
+              await api.dmt_EditorControl.activateDocument(info.tabIds[i]).catch(function () {});
+            }
+            await api.dmt_EditorControl.removeIndicatorMarkers(info.tabIds[i]).catch(function () {});
+          }
+          await api.dmt_EditorControl.removeIndicatorMarkers().catch(function () {});
+          if (prev && prev.tabId && api.dmt_EditorControl.activateDocument) {
+            await api.dmt_EditorControl.activateDocument(prev.tabId).catch(function () {});
+          }
+          standaloneState.banner = { kind: "info", text: "已清除当前工程全部画布高亮标记。" };
+          renderStandalone();
+        }
+
+        async function standaloneToggleSplit() {
+          var api = getEda();
+          if (!api || !api.dmt_EditorControl) return;
+          var tree = api.dmt_EditorControl.getSplitScreenTree
+            ? await api.dmt_EditorControl.getSplitScreenTree().catch(function () { return null; })
+            : null;
+          var info = collectSplitInfo(tree);
+          if (info.leafCount > 1 && api.dmt_EditorControl.mergeAllDocumentFromSplitScreen) {
+            await api.dmt_EditorControl.mergeAllDocumentFromSplitScreen().catch(function () {});
+            standaloneState.banner = { kind: "info", text: "已合并分屏视图。" };
+            renderStandalone();
+            return;
+          }
+          var schs = (await api.dmt_Schematic.getAllSchematicsInfo().catch(function () { return []; })) || [];
+          var boards = (await api.dmt_Board.getAllBoardsInfo().catch(function () { return []; })) || [];
+          var schPage = schs[0] && schs[0].page && schs[0].page[0];
+          var pcb = boards.find(function (b) { return b && b.pcb && b.pcb.uuid; });
+          if (!schPage || !pcb) {
+            standaloneState.banner = { kind: "warn", text: "需要同时包含原理图与 PCB 的工程才能开启左右分屏对照。" };
+            renderStandalone();
+            return;
+          }
+          var schTab = await api.dmt_EditorControl.openDocument(schPage.uuid).catch(function () { return null; });
+          if (schTab) await api.dmt_EditorControl.waitForDocumentReady(schTab, 12000).catch(function () {});
+          var pcbTab = await api.dmt_EditorControl.openDocument(pcb.pcb.uuid).catch(function () { return null; });
+          if (pcbTab) {
+            await api.dmt_EditorControl.waitForDocumentReady(pcbTab, 12000).catch(function () {});
+            await api.dmt_EditorControl.createSplitScreen("horizontal", pcbTab).catch(function () {});
+            standaloneState.banner = { kind: "ok", text: "✓ 已开启原理图 / PCB 左右分屏对照" };
+          }
+          renderStandalone();
+        }
+
+        async function standaloneOpen3D() {
+          var api = getEda();
+          if (!api || !api.dmt_EditorControl) return;
+          var boards = (await api.dmt_Board.getAllBoardsInfo().catch(function () { return []; })) || [];
+          var pcb = boards.find(function (b) { return b && b.pcb && b.pcb.uuid; });
+          if (!pcb) {
+            standaloneState.banner = { kind: "warn", text: "当前工程暂无 PCB 文档，无法打开 3D 预览。" };
+            renderStandalone();
+            return;
+          }
+          var pcbTab = await api.dmt_EditorControl.openDocument(pcb.pcb.uuid).catch(function () { return null; });
+          if (pcbTab) {
+            await api.dmt_EditorControl.waitForDocumentReady(pcbTab, 12000).catch(function () {});
+            await api.dmt_EditorControl.openPcb3DPreview(pcbTab).catch(function () {});
+            standaloneState.banner = { kind: "ok", text: "✓ 已在嘉立创EDA中打开 PCB 3D 预览标签页" };
+          }
+          renderStandalone();
+        }
+
+        async function standaloneOrder() {
+          var api = getEda();
+          if (!api) return;
+          var url =
+            (api.pcb_ManufactureData && api.pcb_ManufactureData.getSmtComponentsOrderUrl
+              ? await api.pcb_ManufactureData.getSmtComponentsOrderUrl().catch(function () { return null; })
+              : null) ||
+            (api.pcb_ManufactureData && api.pcb_ManufactureData.getPcbOrderUrl
+              ? await api.pcb_ManufactureData.getPcbOrderUrl().catch(function () { return null; })
+              : null);
+          if (typeof url === "string" && url.indexOf("http") === 0) {
+            standaloneState.orderUrl = url;
+            standaloneState.copied = false;
+            standaloneState.banner = { kind: "ok", text: "✓ 已生成嘉立创 SMT/PCB 下单链接（可直接打开或复制）" };
+          } else {
+            standaloneState.banner = { kind: "warn", text: "请先打开包含有效 BOM/PCB 的工程，再生成下单链接。" };
+          }
+          renderStandalone();
+        }
+
+        async function standalonePlaceBasic(part) {
+          var api = getEda();
+          if (!api || !api.lib_Device || !api.sch_SourcePrimitiveComponent) {
+            standaloneState.banner = { kind: "warn", text: "当前嘉立创版本不支持离线放置 API，请升级至 V4.1.83+。" };
+            renderStandalone();
+            return;
+          }
+          standaloneState.busy = true;
+          renderStandalone();
+          try {
+            var proj = await api.dmt_Project.getCurrentProjectInfo();
+            var schs = (await api.dmt_Schematic.getAllSchematicsInfo()) || [];
+            var sch = schs[0];
+            var page = sch && sch.page && sch.page[0];
+            if (!proj || !proj.uuid || !sch || !page) throw new Error("请先打开一张原理图页");
+            var dev = await api.lib_Device.getByLcscIds(part.lcscId);
+            if (!dev || !dev.libraryUuid || !dev.name) throw new Error("立创库未找到 " + part.lcscId);
+            var idx = standaloneState.parts.length;
+            var x = 180 + (idx % 6) * 125;
+            var y = 640 - Math.floor(idx / 6) * 95;
+            var addRes = await api.sch_SourcePrimitiveComponent.add({
+              projectId: proj.uuid,
+              schematicName: sch.name,
+              pageName: page.name,
+              libraryUuid: dev.libraryUuid,
+              name: dev.name,
+              x: x,
+              y: y,
+              rotation: 0,
+              mirror: false
+            });
+            if (!addRes || !addRes.ok) throw new Error(JSON.stringify(addRes && addRes.error));
+            if (api.sch_SourceDocument && api.sch_SourceDocument.waitForPersistReady) {
+              await api.sch_SourceDocument.waitForPersistReady({ projectId: proj.uuid, timeoutMs: 15000 }).catch(function () {});
+            }
+            if (api.sch_Document && api.sch_Document.waitForAllDocsConsistent) {
+              await api.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 }).catch(function () {});
+            }
+            if (api.dmt_EditorControl && api.dmt_EditorControl.zoomToAllPrimitives) {
+              await api.dmt_EditorControl.zoomToAllPrimitives().catch(function () {});
+            }
+            var des = (addRes.value && addRes.value.designator) || part.lcscId;
+            standaloneState.banner = { kind: "ok", text: "✓ 已将立创基础库 " + part.name + " (" + part.lcscId + ") 放置为 " + des };
+            await scanNativeBoard();
+          } catch (err) {
+            standaloneState.banner = { kind: "warn", text: "放置失败：" + (err && err.message ? err.message : String(err)) };
+          } finally {
+            standaloneState.busy = false;
+            renderStandalone();
+          }
+        }
+
+        function renderStandalone() {
+          var parts = standaloneState.parts;
+          var total = parts.length;
+          var basicCount = 0;
+          var extSkus = {};
+          for (var i = 0; i < total; i++) {
+            if (parts[i].isBasic) basicCount++;
+            else extSkus[parts[i].lcscId || parts[i].name] = 1;
+          }
+          var extSkuCount = Object.keys(extSkus).length;
+          var basicPct = total > 0 ? Math.round((basicCount / total) * 1000) / 10 : 0;
+          var feederFee = extSkuCount * 20;
+
+          root.className = "eco-wrap";
+          var html = "";
+
+          // Card 1: Board Header + Native KPIs + Native Canvas Toolbar
+          html += '<div class="eco-card">';
+          html += '<div class="eco-head">';
+          html += '<div class="eco-brand">' + esc(standaloneState.projectName) + "</div>";
+          html += '<span class="eco-badge">离线原生模式</span>';
+          html += "</div>";
+
+          html += '<div class="eco-kpis">';
+          html += '<div class="eco-kpi"><div class="eco-kpi-label">原理图 BOM</div><div class="eco-kpi-val">' + total + " 颗</div></div>";
+          html += '<div class="eco-kpi"><div class="eco-kpi-label">基础库占比</div><div class="eco-kpi-val ' + (basicPct >= 70 ? "ok" : "warn") + '">' + basicPct + "%</div></div>";
+          html += '<div class="eco-kpi"><div class="eco-kpi-label">预估扩展换料费</div><div class="eco-kpi-val ' + (feederFee === 0 ? "ok" : "warn") + '">¥' + feederFee + "</div></div>";
+          html += "</div>";
+
+          html += '<div class="eco-toolbar">';
+          html += '<button id="btnScan" class="eco-btn primary" type="button">刷新扫描</button>';
+          if (total > 0) {
+            html += '<button id="btnHlExt" class="eco-btn" type="button">高亮扩展库</button>';
+            html += '<button id="btnClear" class="eco-btn" type="button">清标记</button>';
+            html += '<button id="btnSplit" class="eco-btn" type="button">左右分屏</button>';
+            html += '<button id="btn3D" class="eco-btn" type="button">3D预览</button>';
+            html += '<button id="btnOrder" class="eco-btn" type="button">嘉立创下单</button>';
+          }
+          html += "</div>";
+          html += "</div>";
+
+          if (standaloneState.banner) {
+            html += '<div class="eco-banner ' + esc(standaloneState.banner.kind) + '">' + esc(standaloneState.banner.text) + "</div>";
+          }
+
+          if (standaloneState.orderUrl) {
+            html += '<div class="eco-card">';
+            html += '<div class="eco-section-title"><span>嘉立创直达下单链接</span><button id="btnCloseOrder" class="eco-btn" type="button" style="padding:2px 6px;font-size:10.5px;">收起</button></div>';
+            html += '<div class="eco-toolbar">';
+            html += '<button id="btnOpenOrder" class="eco-btn primary" type="button">打开下单页</button>';
+            html += '<button id="btnCopyOrder" class="eco-btn" type="button">' + (standaloneState.copied ? "✓ 已复制" : "复制链接") + "</button>";
+            html += "</div>";
+            html += "</div>";
+          }
+
+          // Card 2: Click-to-locate BOM Chips (when non-empty) OR Quick Basic-Part Placer (when empty)
+          if (total > 0) {
+            html += '<div class="eco-card">';
+            html += '<div class="eco-section-title"><span>点击位号，画布立刻缩放定位 (' + total + ')</span><span style="font-size:10.5px;color:#71717a;">绿=基础库 · 橙=扩展库</span></div>';
+            html += '<div class="eco-chips">';
+            for (var k = 0; k < parts.length; k++) {
+              var p = parts[k];
+              html += '<button class="eco-chip ' + (p.isBasic ? "basic" : "ext") + '" data-part-idx="' + k + '" type="button" title="' + esc(p.name + " " + p.lcscId) + '">' +
+                "<strong>" + esc(p.designator) + "</strong>" +
+                (p.lcscId ? "<span>" + esc(p.lcscId) + "</span>" : "") +
+                "</button>";
+            }
+            html += "</div>";
+            html += "</div>";
+          } else {
+            html += '<div class="eco-card">';
+            html += '<div class="eco-section-title"><span>当前为空画布 · 离线一键放立创基础库器件</span></div>';
+            html += '<p class="eco-sub">无需外部服务，点击下方常用立创基础库即可直接放到当前原理图并自动缩放定位：</p>';
+            html += '<div class="eco-quick-grid">';
+            for (var q = 0; q < QUICK_BASIC_PARTS.length; q++) {
+              var qp = QUICK_BASIC_PARTS[q];
+              html += '<button class="eco-quick" data-quick-idx="' + q + '" type="button"' + (standaloneState.busy ? " disabled" : "") + ">" +
+                "<strong>+ " + esc(qp.name) + "</strong>" +
+                "<small>" + esc(qp.lcscId + " · " + qp.desc) + "</small>" +
+                "</button>";
+            }
+            html += "</div>";
+            html += "</div>";
+          }
+
+          // Card 3: Optional Local AI Co-Pilot Upgrade Card
+          html += '<div class="eco-card">';
+          html += '<details class="eco-details">';
+          html += "<summary>✨ 解锁完整 AI 副驾驶（实时库存核价 · 当面 L1/L2 改图 · 一键撤回）</summary>";
+          html += "<ol>";
+          html += '<li>在扩展管理器「配置」中勾选 <strong>允许外部交互</strong></li>';
+          html += '<li>在本地运行 <code>pnpm workbench</code> 启动 <code>:3180</code> AI Harness 服务</li>';
+          html += "<li>点击下方「连接本地 AI 服务」，即刻升级为 DeepSeek 多模型工作台</li>";
+          html += "</ol>";
+          html += '<div class="eco-toolbar">';
+          html += '<button id="retryBtn" class="eco-btn primary" type="button">连接本地 AI 服务</button>';
+          html += '<button id="openRepoBtn" class="eco-btn" type="button">开源仓库与教程</button>';
+          html += "</div>";
+          html += "</details>";
+          html += "</div>";
+
+          root.innerHTML = html;
+
+          var bind = function (id, fn) {
+            var el = document.getElementById(id);
+            if (el) el.addEventListener("click", fn);
+          };
+          bind("btnScan", function () { void scanNativeBoard(); });
+          bind("btnHlExt", function () { void standaloneHighlightExtended(); });
+          bind("btnClear", function () { void standaloneClearMarkers(); });
+          bind("btnSplit", function () { void standaloneToggleSplit(); });
+          bind("btn3D", function () { void standaloneOpen3D(); });
+          bind("btnOrder", function () { void standaloneOrder(); });
+          bind("btnCloseOrder", function () { standaloneState.orderUrl = null; renderStandalone(); });
+          bind("btnOpenOrder", function () { if (standaloneState.orderUrl) openExternal(standaloneState.orderUrl); });
+          bind("btnCopyOrder", function () {
+            if (!standaloneState.orderUrl) return;
+            try {
+              navigator.clipboard.writeText(standaloneState.orderUrl).then(function () {
+                standaloneState.copied = true;
+                renderStandalone();
+              });
+            } catch (e) {}
+          });
+          bind("retryBtn", function () { checkAndMount(); });
+          bind("openRepoBtn", function () { openExternal("https://github.com/zhangmiao03/pcb-eco-agent"); });
+
+          root.querySelectorAll("[data-part-idx]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              var idx = Number(btn.getAttribute("data-part-idx"));
+              if (!isNaN(idx) && standaloneState.parts[idx]) void standaloneLocate(standaloneState.parts[idx]);
+            });
+          });
+          root.querySelectorAll("[data-quick-idx]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+              var idx = Number(btn.getAttribute("data-quick-idx"));
+              if (!isNaN(idx) && QUICK_BASIC_PARTS[idx]) void standalonePlaceBasic(QUICK_BASIC_PARTS[idx]);
+            });
+          });
         }
 
         function mountDirect() {
           var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-          var timer = controller ? setTimeout(function () { controller.abort(); }, 3500) : null;
+          var timer = controller ? setTimeout(function () { controller.abort(); }, 1800) : null;
 
           fetch(BASE_URL + "/api/v1/embed-assets", controller ? { signal: controller.signal } : {})
             .then(function (resp) {
@@ -170,9 +709,7 @@
                 !Array.isArray(data.js) ||
                 data.js.length === 0
               ) {
-                throw new Error(
-                  "检测到响应异常（请确认本地 :3180 服务已升级且启用了扩展「允许外部交互」权限）",
-                );
+                throw new Error("invalid service payload");
               }
 
               var cssList = Array.isArray(data.css) ? data.css : [];
@@ -182,7 +719,7 @@
                     if (!r.ok) throw new Error("CSS HTTP " + r.status);
                     return r.text();
                   });
-                }),
+                })
               ).then(function (cssTexts) {
                 document.querySelectorAll("style[data-pcb-eco-css]").forEach(function (el) {
                   el.remove();
@@ -199,7 +736,7 @@
                 window.__PCB_ECO_INITIAL_QUERY__ = {
                   embedMode: true,
                   autoAttach: true,
-                  selected: selected,
+                  selected: selected
                 };
 
                 var setupStyle = document.getElementById("eco-setup-style");
@@ -213,14 +750,15 @@
                 scriptEl.crossOrigin = "anonymous";
                 scriptEl.src = BASE_URL + data.js[0];
                 scriptEl.addEventListener("error", function () {
-                  renderOffline("前端脚本加载失败（" + data.js[0] + "）");
+                  void scanNativeBoard();
                 });
                 document.body.appendChild(scriptEl);
               });
             })
-            .catch(function (err) {
+            .catch(function () {
               if (timer) clearTimeout(timer);
-              renderOffline(err && err.message ? "连接异常：" + err.message : undefined);
+              // Seamlessly enter Zero-Dependency Standalone Native EDA Mode (no error wall!)
+              void scanNativeBoard();
             });
         }
 

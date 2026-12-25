@@ -37,24 +37,29 @@ function makePngChunk(type, data) {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
-function generateLogoPng(size = 64) {
+function generateLogoPng(size = 256) {
   const raw = Buffer.alloc(size * (1 + size * 4));
+  const s = size / 64;
   for (let y = 0; y < size; y++) {
     const rowStart = y * (1 + size * 4);
     raw[rowStart] = 0;
+    const ny = y / s;
     for (let x = 0; x < size; x++) {
       const px = rowStart + 1 + x * 4;
-      const inChip = x >= 16 && x <= 47 && y >= 16 && y <= 47;
-      const onPin =
-        ((x >= 10 && x < 16) || (x > 47 && x <= 53)) && y >= 20 && y <= 43 && y % 6 < 3;
-      const inCore = x >= 24 && x <= 39 && y >= 24 && y <= 39;
+      const nx = x / s;
+      const inChip = nx >= 16 && nx <= 47 && ny >= 16 && ny <= 47;
+      const onSidePin =
+        ((nx >= 9 && nx < 16) || (nx > 47 && nx <= 54)) && ny >= 20 && ny <= 44 && Math.floor(ny) % 6 < 3;
+      const onVertPin =
+        ((ny >= 9 && ny < 16) || (ny > 47 && ny <= 54)) && nx >= 20 && nx <= 44 && Math.floor(nx) % 6 < 3;
+      const inCore = nx >= 24 && nx <= 39 && ny >= 24 && ny <= 39;
 
       if (inCore) {
         raw[px] = 16;
         raw[px + 1] = 185;
         raw[px + 2] = 129;
         raw[px + 3] = 255;
-      } else if (inChip || onPin) {
+      } else if (inChip || onSidePin || onVertPin) {
         raw[px] = 244;
         raw[px + 1] = 244;
         raw[px + 2] = 245;
@@ -108,7 +113,7 @@ function main() {
   writeFileSync(DIST_JS, iife, "utf8");
 
   mkdirSync(dirname(LOGO_PNG), { recursive: true });
-  writeFileSync(LOGO_PNG, generateLogoPng(64));
+  writeFileSync(LOGO_PNG, generateLogoPng(256));
 
   rmSync(STAGE_DIR, { recursive: true, force: true });
   mkdirSync(STAGE_DIR, { recursive: true });

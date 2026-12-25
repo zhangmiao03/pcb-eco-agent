@@ -3,9 +3,14 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { EcoVariantTarget } from "@pcb-eco/core";
+import {
+  planL2CrossModelEco,
+  type EcoVariantTarget,
+  type L2VerifiedEcoPlan,
+} from "@pcb-eco/core";
 import { LcedaCliClient } from "./cli-client.js";
 import { inspectLiveGuiSession, listLiveEdaSessions, type LiveEdaSessionSummary } from "./live-gui-bridge.js";
+import { resolveUniversalL2Input } from "./universal-l2-resolver.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const DEFAULT_BACKUP_DIR = join(REPO_ROOT, ".pcb-eco-data", "live-backups");
@@ -65,11 +70,58 @@ export interface ApplyLiveL1Result {
 export interface UndoLiveActionResult {
   sessionId: string;
   backupId: string;
-  kind: "place" | "l1-costdown";
+  kind: "place" | "l1-costdown" | "l2-replace";
   restoredCount: number;
   failedCount: number;
   pcbSynced: boolean;
   clearedMarkers: boolean;
+}
+
+export interface LiveL2BackupState {
+  schematicName: string;
+  pageName: string;
+  designator: string;
+  oldIcLcscId: string;
+  oldIcName: string;
+  oldIcX: number;
+  oldIcY: number;
+  oldIcRotation: number;
+  oldIcMirror: boolean;
+  oldPinNetByNumber: Record<string, string>;
+  oldPinNetByName: Record<string, string>;
+  fbTopDesignator: string;
+  oldFbTopLcscId: string;
+  fbTopX: number;
+  fbTopY: number;
+  fbTopRotation: number;
+  fbTopMirror: boolean;
+  fbBottomDesignator: string;
+  oldFbBottomLcscId: string;
+  fbBottomX: number;
+  fbBottomY: number;
+  fbBottomRotation: number;
+  fbBottomMirror: boolean;
+}
+
+export interface ApplyLiveL2Result {
+  sessionId: string;
+  approved: boolean;
+  committed: boolean;
+  backupId: string | null;
+  backupProjectDir?: string;
+  projectName: string;
+  designator: string;
+  oldIcName: string;
+  oldIcLcscId: string;
+  newIcName: string;
+  newIcLcscId: string;
+  wiredPinCount: number;
+  divider?: L2VerifiedEcoPlan["dividerSolution"];
+  fbTopDesignator: string;
+  fbBottomDesignator: string;
+  safetyViolations: string[];
+  pcbSynced: boolean;
+  highlightedCount: number;
 }
 
 export interface OpenDemoBoardResult {
@@ -83,7 +135,7 @@ export interface OpenDemoBoardResult {
 
 interface LiveBackupManifest {
   backupId: string;
-  kind: "place" | "l1-costdown";
+  kind: "place" | "l1-costdown" | "l2-replace";
   sessionId: string;
   projectName: string;
   backupProjectDir?: string;
@@ -91,6 +143,7 @@ interface LiveBackupManifest {
   undone?: boolean;
   placedItems?: LivePlacementItem[];
   l1Changes?: LiveL1AppliedEntry[];
+  l2State?: LiveL2BackupState;
   pcbSynced?: boolean;
 }
 
@@ -780,6 +833,206 @@ export async function undoLiveCanvasAction(options: {
     };
   }
 
+  // kind === "l2-replace"
+  if (manifest.kind === "l2-replace") {
+    const st = manifest.l2State;
+    if (!st) {
+      throw new Error(`L2 备份记录缺少还原状态：${manifest.backupId}`);
+    }
+    const res = await client.invoke<{ restoredCount: number; failedCount: number; pcbSynced: boolean }>({
+      sessionId,
+      timeoutMs: 120_000,
+      args: { st, syncPcb: Boolean(manifest.pcbSynced) },
+      code: `
+        const { st, syncPcb } = __CLI__.args;
+        const proj = await eda.dmt_Project.getCurrentProjectInfo();
+        if (!proj?.uuid) throw new Error("当前窗口无工程");
+        const projectId = proj.uuid;
+        const schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+        const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+        const sch = schs.find((s) => s.name === st.schematicName) || schs[0];
+        const identity = { projectId, schematicName: st.schematicName, pageName: st.pageName };
+
+        const oldIcDev = st.oldIcLcscId ? await eda.lib_Device.getByLcscIds(st.oldIcLcscId).catch(() => null) : null;
+        if (!oldIcDev?.libraryUuid || !oldIcDev?.name) {
+          throw new Error("无法从立创库恢复原主控器件：" + st.oldIcLcscId);
+        }
+
+        let restoredCount = 0;
+        let failedCount = 0;
+
+        // 1. Remove replaced IC + its lead wires and restore original IC + original pin nets
+        const curIc = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: st.designator }).catch(() => null);
+        if (curIc && curIc.ok && curIc.value) {
+          const rm = await eda.sch_SourcePrimitiveComponent
+            .remove({ ...identity, primitiveId: curIc.value.primitiveId, withWires: true })
+            .catch(() => null);
+          if (rm && rm.ok) {
+            const ad = await eda.sch_SourcePrimitiveComponent.add({
+              ...identity,
+              libraryUuid: oldIcDev.libraryUuid,
+              name: oldIcDev.name,
+              x: st.oldIcX,
+              y: st.oldIcY,
+              rotation: st.oldIcRotation ?? 0,
+              mirror: Boolean(st.oldIcMirror),
+              designator: st.designator,
+            });
+            if (ad && ad.ok && ad.value?.primitiveId) {
+              const geomRes = await eda.sch_SourcePin.getGeometry({
+                ...identity,
+                primitiveId: ad.value.primitiveId,
+              }).catch(() => null);
+              const pins = geomRes?.value?.pins || geomRes?.value || [];
+              for (const pin of pins) {
+                const pNum = String(pin.pinNumber ?? "").trim();
+                const pName = String(pin.pinName ?? "").trim();
+                const net = st.oldPinNetByNumber?.[pNum] || st.oldPinNetByName?.[pName] || st.oldPinNetByName?.[pName.toUpperCase()];
+                if (!net) continue;
+                const len = 30;
+                let ex = pin.x, ey = pin.y;
+                if (pin.side === "left") ex -= len;
+                else if (pin.side === "right") ex += len;
+                else if (pin.side === "top") ey += len;
+                else if (pin.side === "bottom") ey -= len;
+                else if (pin.rotation === 180) ex -= len;
+                else if (pin.rotation === 90) ey += len;
+                else if (pin.rotation === 270) ey -= len;
+                else ex += len;
+                await eda.sch_SourcePrimitiveWire.add({ ...identity, line: [[pin.x, pin.y], [ex, ey]], net }).catch(() => null);
+                await eda.sch_SourcePrimitiveAttribute.addNetLabel({ ...identity, net, x: ex, y: ey }).catch(() => null);
+              }
+              restoredCount++;
+            } else {
+              failedCount++;
+            }
+          } else {
+            failedCount++;
+          }
+        }
+
+        // 2. Restore feedback divider resistors
+        const restoreRes = async (des, lcscId, rx, ry, rot, mir) => {
+          if (!des || !lcscId) return;
+          const dev = await eda.lib_Device.getByLcscIds(lcscId).catch(() => null);
+          const got = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: des }).catch(() => null);
+          if (!dev?.libraryUuid || !dev?.name || !got?.ok || !got.value) {
+            failedCount++;
+            return;
+          }
+          const rep = await eda.sch_SourcePrimitiveComponent
+            .replace({ ...identity, primitiveId: got.value.primitiveId, libraryUuid: dev.libraryUuid, name: dev.name })
+            .catch(() => null);
+          let ok = Boolean(rep && rep.ok);
+          if (!ok) {
+            const rm = await eda.sch_SourcePrimitiveComponent.remove({ ...identity, primitiveId: got.value.primitiveId, withWires: false }).catch(() => null);
+            if (rm && rm.ok) {
+              const ad = await eda.sch_SourcePrimitiveComponent.add({
+                ...identity,
+                libraryUuid: dev.libraryUuid,
+                name: dev.name,
+                x: rx,
+                y: ry,
+                rotation: rot ?? 0,
+                mirror: Boolean(mir),
+                designator: des,
+              }).catch(() => null);
+              ok = Boolean(ad && ad.ok);
+            }
+          }
+          if (ok) {
+            try {
+              const post = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: des });
+              if (post?.ok && post.value) {
+                const reserved = new Set([
+                  "Symbol", "SymbolName", "Device", "DeviceName", "Devices",
+                  "Footprint", "FootprintName", "Footprints", "Unique ID",
+                  "ECO_Replaced_From", "ECO_Diff_Summary",
+                ]);
+                const nextProps = {};
+                for (const [k, v] of Object.entries(post.value.properties || {})) {
+                  if (!reserved.has(k)) nextProps[k] = v;
+                }
+                await eda.sch_SourcePrimitiveComponent.update({ ...identity, primitiveId: post.value.primitiveId, properties: nextProps });
+              }
+            } catch {}
+            restoredCount++;
+          } else {
+            failedCount++;
+          }
+        };
+
+        await restoreRes(st.fbTopDesignator, st.oldFbTopLcscId, st.fbTopX, st.fbTopY, st.fbTopRotation, st.fbTopMirror);
+        await restoreRes(st.fbBottomDesignator, st.oldFbBottomLcscId, st.fbBottomX, st.fbBottomY, st.fbBottomRotation, st.fbBottomMirror);
+
+        await eda.sch_SourceDocument.waitForPersistReady({ projectId, timeoutMs: 45000 }).catch(() => false);
+        const pageObj = sch?.page?.find((p) => p.name === st.pageName) || sch?.page?.[0];
+        const schTabId = pageObj?.uuid ? await eda.dmt_EditorControl.openDocument(pageObj.uuid).catch(() => null) : null;
+        if (schTabId) await eda.dmt_EditorControl.waitForDocumentReady(schTabId, 15000).catch(() => false);
+        await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 45000 }).catch(() => false);
+
+        let pcbSynced = false;
+        const pcbUuid = boards.find((b) => b.pcb?.uuid)?.pcb?.uuid;
+        if (syncPcb && pcbUuid && sch?.uuid && restoredCount > 0) {
+          const pcbTabId = await eda.dmt_EditorControl.openDocument(pcbUuid).catch(() => null);
+          if (pcbTabId) {
+            await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 15000).catch(() => false);
+            const beforePcb = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+            const beforeMap = new Map(
+              beforePcb.map((c) => [
+                c.getState_Designator(),
+                { x: c.getState_X(), y: c.getState_Y(), rotation: c.getState_Rotation() },
+              ]),
+            );
+            const tx = await eda.pcb_Document.beginCommandGroup("pcb-eco-live-l2-undo").catch(() => null);
+            try {
+              const imported = await eda.pcb_Document.importChanges(sch.uuid, true).catch(() => false);
+              if (imported) {
+                const afterPcb = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+                for (const c of afterPcb) {
+                  const orig = beforeMap.get(c.getState_Designator());
+                  if (!orig) continue;
+                  const drift = Math.max(Math.abs(c.getState_X() - orig.x), Math.abs(c.getState_Y() - orig.y));
+                  if (drift > 0.1) {
+                    await eda.pcb_PrimitiveComponent
+                      .modify(c.getState_PrimitiveId(), { x: orig.x, y: orig.y, rotation: orig.rotation })
+                      .catch(() => false);
+                  }
+                }
+                pcbSynced = true;
+              }
+            } finally {
+              if (tx) await eda.pcb_Document.commitCommandGroup(tx).catch(() => false);
+              await eda.pcb_Document.save().catch(() => false);
+            }
+          }
+        }
+
+        if (schTabId) {
+          await eda.dmt_EditorControl.activateDocument(schTabId).catch(() => false);
+          await eda.dmt_EditorControl.removeIndicatorMarkers(schTabId).catch(() => false);
+          await eda.dmt_EditorControl.zoomToAllPrimitives(schTabId).catch(() => false);
+        }
+        return { restoredCount, failedCount, pcbSynced };
+      `,
+    });
+
+    if (!res.ok || !res.value) {
+      throw new Error(`撤回 L2 换芯失败：${res.error?.message ?? JSON.stringify(res.error)}`);
+    }
+    manifest.undone = true;
+    saveBackupManifest(manifest, backupRoot);
+    return {
+      sessionId,
+      backupId: manifest.backupId,
+      kind: "l2-replace",
+      restoredCount: res.value.restoredCount,
+      failedCount: res.value.failedCount,
+      pcbSynced: res.value.pcbSynced,
+      clearedMarkers: true,
+    };
+  }
+
   // kind === "l1-costdown"
   const changes = manifest.l1Changes ?? [];
   const res = await client.invoke<{ restoredCount: number; failedCount: number; pcbSynced: boolean }>({
@@ -1027,5 +1280,453 @@ export async function openDemoBoardInLiveEda(options: {
     projectPath: manifestPath,
     schUuid: readyRes.value?.schUuid,
     pcbUuid: readyRes.value?.pcbUuid,
+  };
+}
+
+/**
+ * Execute Zero-Spec L2 Cross-Model Buck IC Replacement (non-P2P pin rewire + Basic-Part divider math + PCB sync)
+ * directly on the user's currently open JLCEDA Pro window, guarded by deterministic 1.2x Vin / temp safety gates
+ * and backed by a full one-click undo manifest.
+ */
+export async function applyLiveL2ReplaceOnCanvas(options: {
+  sessionId?: string;
+  hostProjectName?: string;
+  candidateLcscId: string;
+  targetDesignator?: string;
+  overrideVinV?: number;
+  overrideVoutV?: number;
+  requiredTempMaxC?: number;
+  syncPcb?: boolean;
+  backupDir?: string;
+  client?: LcedaCliClient;
+}): Promise<ApplyLiveL2Result> {
+  const client = options.client ?? new LcedaCliClient();
+  const candidateLcscId = options.candidateLcscId.trim().toUpperCase();
+  if (!/^C\d{3,}$/.test(candidateLcscId)) {
+    throw new Error(`无效的候选立创编号：${options.candidateLcscId}（示例：C78989、C509397）`);
+  }
+
+  const sessionId = await resolveSessionId({
+    sessionId: options.sessionId,
+    hostProjectName: options.hostProjectName,
+    client,
+  });
+
+  // 1. Zero-Spec Netlist discovery directly from the live open window
+  const resolved = await resolveUniversalL2Input({
+    liveSessionId: sessionId,
+    useLiveEda: true,
+    candidateLcscId,
+    targetDesignator: options.targetDesignator,
+    overrideVinV: options.overrideVinV,
+    overrideVoutV: options.overrideVoutV,
+    requiredTempMaxC: options.requiredTempMaxC,
+    client,
+  });
+
+  // 2. Deterministic safety margin & Basic-Part divider gate (fail-closed BEFORE any canvas write)
+  const plan = await planL2CrossModelEco(resolved.input);
+
+  const liveSnap = await inspectLiveGuiSession({
+    sessionId,
+    capturePreview: false,
+    liveDeviceLookup: false,
+    client,
+  }).catch(() => null);
+  const projectName = liveSnap?.friendlyName ?? "CurrentBoard";
+
+  if (!plan.approved || !plan.dividerSolution) {
+    return {
+      sessionId,
+      approved: false,
+      committed: false,
+      backupId: null,
+      projectName,
+      designator: resolved.input.designator,
+      oldIcName: resolved.input.oldChip.partName,
+      oldIcLcscId: resolved.input.oldChip.lcscId,
+      newIcName: resolved.input.candidateChip.partName,
+      newIcLcscId: candidateLcscId,
+      wiredPinCount: 0,
+      divider: plan.dividerSolution,
+      fbTopDesignator: resolved.input.fbTopDesignator,
+      fbBottomDesignator: resolved.input.fbBottomDesignator,
+      safetyViolations: plan.safetyViolations,
+      pcbSynced: false,
+      highlightedCount: 0,
+    };
+  }
+
+  const backupId = `live-l2-${Date.now()}-${randomUUID().slice(0, 6)}`;
+  const backupRoot = options.backupDir ?? DEFAULT_BACKUP_DIR;
+  let backupProjectDir: string | undefined;
+  if (liveSnap?.localProjectDir && existsSync(liveSnap.localProjectDir)) {
+    backupProjectDir = join(backupRoot, `${backupId}-project`);
+    mkdirSync(backupRoot, { recursive: true });
+    cpSync(liveSnap.localProjectDir, backupProjectDir, { recursive: true });
+  }
+
+  // Capture old pin maps for exact undo reconstruction
+  const oldPinNetByNumber: Record<string, string> = {};
+  const oldPinNetByName: Record<string, string> = {};
+  for (const p of resolved.input.oldChip.pins) {
+    const net =
+      resolved.input.existingPinNets[p.pinNumber] ??
+      resolved.input.existingPinNets[p.pinName] ??
+      resolved.input.existingPinNets[p.pinName.toUpperCase()];
+    if (net) {
+      oldPinNetByNumber[String(p.pinNumber)] = net;
+      oldPinNetByName[String(p.pinName)] = net;
+      oldPinNetByName[String(p.pinName).toUpperCase()] = net;
+    }
+  }
+  for (const [k, v] of Object.entries(resolved.input.existingPinNets)) {
+    if (!oldPinNetByName[k]) oldPinNetByName[k] = v;
+    if (/^\d+$/.test(k) && !oldPinNetByNumber[k]) oldPinNetByNumber[k] = v;
+  }
+
+  const syncPcb = options.syncPcb !== false;
+  const invokeRes = await client.invoke<{
+    wiredPinCount: number;
+    pcbSynced: boolean;
+    highlightedCount: number;
+    l2State: LiveL2BackupState;
+  }>({
+    sessionId,
+    timeoutMs: 120_000,
+    args: {
+      designator: resolved.input.designator,
+      oldIcName: resolved.input.oldChip.partName,
+      oldIcLcscId: resolved.input.oldChip.lcscId,
+      newIcName: resolved.input.candidateChip.partName,
+      candidateLcscId,
+      newPinNetMap: plan.newPinNetMap,
+      ncPinNumbers: plan.ncPinNumbers,
+      fbTopDesignator: plan.fbTopDesignator,
+      fbBottomDesignator: plan.fbBottomDesignator,
+      fbTopLcscId: plan.dividerSolution.rTopLcscId,
+      fbBottomLcscId: plan.dividerSolution.rBottomLcscId,
+      dividerVrefV: plan.dividerSolution.vrefV,
+      dividerActualVoutV: plan.dividerSolution.actualVoutV,
+      oldPinNetByNumber,
+      oldPinNetByName,
+      syncPcb,
+    },
+    code: `
+      const {
+        designator, oldIcName, oldIcLcscId, newIcName, candidateLcscId,
+        newPinNetMap, ncPinNumbers, fbTopDesignator, fbBottomDesignator,
+        fbTopLcscId, fbBottomLcscId, dividerVrefV, dividerActualVoutV,
+        oldPinNetByNumber, oldPinNetByName, syncPcb
+      } = __CLI__.args;
+
+      await eda.dmt_Project.waitForReady(undefined, 15000).catch(() => false);
+      const proj = await eda.dmt_Project.getCurrentProjectInfo();
+      if (!proj?.uuid) throw new Error("当前窗口未打开工程");
+      const projectId = proj.uuid;
+
+      const schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+      const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+      const sch = schs.find((s) => Array.isArray(s.page) && s.page.length > 0);
+      if (!sch) throw new Error("当前工程没有可用的原理图页");
+
+      // Find exact page containing target IC
+      let targetPage = null;
+      let oldIc = null;
+      for (const p of sch.page) {
+        const g = await eda.sch_SourcePrimitiveComponent
+          .get({ projectId, schematicName: sch.name, pageName: p.name, designator })
+          .catch(() => null);
+        if (g && g.ok && g.value) {
+          targetPage = p;
+          oldIc = g.value;
+          break;
+        }
+      }
+      if (!targetPage || !oldIc) {
+        throw new Error("未在原理图源数据中找到主控位号：" + designator);
+      }
+      const identity = { projectId, schematicName: sch.name, pageName: targetPage.name };
+
+      const newIcDev = await eda.lib_Device.getByLcscIds(candidateLcscId);
+      const topResDev = fbTopLcscId ? await eda.lib_Device.getByLcscIds(fbTopLcscId) : null;
+      const botResDev = fbBottomLcscId ? await eda.lib_Device.getByLcscIds(fbBottomLcscId) : null;
+      if (!newIcDev?.libraryUuid || !newIcDev?.name) {
+        throw new Error("未在立创库找到候选芯片：" + candidateLcscId);
+      }
+
+      // Snapshot original feedback resistors (for exact one-click undo)
+      const snapRes = async (des) => {
+        if (!des) return null;
+        const g = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: des }).catch(() => null);
+        if (!g || !g.ok || !g.value) return null;
+        const props = g.value.properties || {};
+        return {
+          primitiveId: g.value.primitiveId,
+          lcscId: String(props["Supplier Part"] || "").trim().toUpperCase(),
+          x: Number(g.value.x) || 0,
+          y: Number(g.value.y) || 0,
+          rotation: Number(g.value.rotation) || 0,
+          mirror: Boolean(g.value.mirror),
+        };
+      };
+      const origTop = await snapRes(fbTopDesignator);
+      const origBot = await snapRes(fbBottomDesignator);
+
+      // 1. Remove old IC + pin wires -> place new IC at exact anchor -> re-wire every mapped pin
+      const rmIc = await eda.sch_SourcePrimitiveComponent.remove({
+        ...identity,
+        primitiveId: oldIc.primitiveId,
+        withWires: true,
+      });
+      if (!rmIc || !rmIc.ok) throw new Error("拆除旧主控失败：" + JSON.stringify(rmIc?.error));
+
+      const addNew = await eda.sch_SourcePrimitiveComponent.add({
+        ...identity,
+        libraryUuid: newIcDev.libraryUuid,
+        name: newIcDev.name,
+        x: oldIc.x,
+        y: oldIc.y,
+        rotation: 0,
+        mirror: false,
+        designator,
+      });
+      if (!addNew || !addNew.ok) throw new Error("放置新主控失败：" + JSON.stringify(addNew?.error));
+
+      const geomRes = await eda.sch_SourcePin.getGeometry({
+        ...identity,
+        primitiveId: addNew.value.primitiveId,
+      });
+      const newPins = geomRes?.value?.pins || geomRes?.value || [];
+
+      let wiredPinCount = 0;
+      for (const pin of newPins) {
+        const pNum = String(pin.pinNumber);
+        const net = newPinNetMap[pNum];
+        if (net) {
+          const len = 30;
+          let ex = pin.x, ey = pin.y;
+          if (pin.side === "left") ex -= len;
+          else if (pin.side === "right") ex += len;
+          else if (pin.side === "top") ey += len;
+          else if (pin.side === "bottom") ey -= len;
+          else if (pin.rotation === 180) ex -= len;
+          else if (pin.rotation === 90) ey += len;
+          else if (pin.rotation === 270) ey -= len;
+          else ex += len;
+          await eda.sch_SourcePrimitiveWire.add({ ...identity, line: [[pin.x, pin.y], [ex, ey]], net });
+          await eda.sch_SourcePrimitiveAttribute.addNetLabel({ ...identity, net, x: ex, y: ey });
+          wiredPinCount++;
+        } else if (Array.isArray(ncPinNumbers) && ncPinNumbers.includes(pNum)) {
+          await eda.sch_SourcePin
+            .setNoConnect({ ...identity, primitiveId: addNew.value.primitiveId, pinNumber: pNum, noConnect: true })
+            .catch(() => null);
+        }
+      }
+
+      // 2. Replace feedback divider resistors with recalculated Basic Parts
+      const replaceRes = async (des, targetDev, origSnap) => {
+        if (!des || !targetDev?.libraryUuid || !targetDev?.name || !origSnap) return;
+        const rRep = await eda.sch_SourcePrimitiveComponent
+          .replace({
+            ...identity,
+            primitiveId: origSnap.primitiveId,
+            libraryUuid: targetDev.libraryUuid,
+            name: targetDev.name,
+          })
+          .catch(() => null);
+        if (!rRep || !rRep.ok) {
+          const rm = await eda.sch_SourcePrimitiveComponent.remove({
+            ...identity,
+            primitiveId: origSnap.primitiveId,
+            withWires: false,
+          });
+          if (rm && rm.ok) {
+            await eda.sch_SourcePrimitiveComponent.add({
+              ...identity,
+              libraryUuid: targetDev.libraryUuid,
+              name: targetDev.name,
+              x: origSnap.x,
+              y: origSnap.y,
+              rotation: origSnap.rotation ?? 0,
+              mirror: Boolean(origSnap.mirror),
+              designator: des,
+            });
+          }
+        }
+      };
+      await replaceRes(fbTopDesignator, topResDev, origTop);
+      await replaceRes(fbBottomDesignator, botResDev, origBot);
+
+      // 3. Stamp native ECO_Replaced_From attributes
+      const stampTrace = async (des, fromLabel, summary) => {
+        if (!des) return;
+        try {
+          const g = await eda.sch_SourcePrimitiveComponent.get({ ...identity, designator: des });
+          if (!g?.ok || !g.value) return;
+          const reserved = new Set([
+            "Symbol", "SymbolName", "Device", "DeviceName", "Devices",
+            "Footprint", "FootprintName", "Footprints", "Unique ID",
+          ]);
+          const nextProps = {};
+          for (const [k, v] of Object.entries(g.value.properties || {})) {
+            if (!reserved.has(k)) nextProps[k] = v;
+          }
+          nextProps["ECO_Replaced_From"] = fromLabel;
+          nextProps["ECO_Diff_Summary"] = summary;
+          await eda.sch_SourcePrimitiveComponent.update({
+            ...identity,
+            primitiveId: g.value.primitiveId,
+            properties: nextProps,
+          });
+        } catch {}
+      };
+      await stampTrace(
+        designator,
+        (oldIcName || "OldIC") + " (" + (oldIcLcscId || "N/A") + ")",
+        "Live L2 -> " + (newIcName || candidateLcscId) + "; Vref=" + dividerVrefV + "V",
+      );
+      await stampTrace(
+        fbTopDesignator,
+        "Divider R1 (" + (origTop?.lcscId || "Old") + ")",
+        "Vout=" + dividerActualVoutV + "V (" + fbTopLcscId + ")",
+      );
+      await stampTrace(
+        fbBottomDesignator,
+        "Divider R2 (" + (origBot?.lcscId || "Old") + ")",
+        "Vout=" + dividerActualVoutV + "V (" + fbBottomLcscId + ")",
+      );
+
+      await eda.sch_SourceDocument.waitForPersistReady({ projectId, timeoutMs: 45000 }).catch(() => false);
+      const schTabId = await eda.dmt_EditorControl.openDocument(targetPage.uuid).catch(() => null);
+      if (schTabId) await eda.dmt_EditorControl.waitForDocumentReady(schTabId, 15000).catch(() => false);
+      await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 45000 }).catch(() => false);
+
+      // 4. Sync PCB preserving existing component coordinates
+      let pcbSynced = false;
+      const pcbUuid = boards.find((b) => b.pcb?.uuid)?.pcb?.uuid;
+      if (syncPcb && pcbUuid) {
+        const pcbTabId = await eda.dmt_EditorControl.openDocument(pcbUuid).catch(() => null);
+        if (pcbTabId) {
+          await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 15000).catch(() => false);
+          const beforePcb = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+          const beforeMap = new Map(
+            beforePcb.map((c) => [
+              c.getState_Designator(),
+              { x: c.getState_X(), y: c.getState_Y(), rotation: c.getState_Rotation() },
+            ]),
+          );
+          const tx = await eda.pcb_Document.beginCommandGroup("pcb-eco-live-l2").catch(() => null);
+          try {
+            const imported = await eda.pcb_Document.importChanges(sch.uuid, true).catch(() => false);
+            if (imported) {
+              const afterPcb = (await eda.pcb_PrimitiveComponent.getAll().catch(() => [])) || [];
+              for (const c of afterPcb) {
+                const orig = beforeMap.get(c.getState_Designator());
+                if (!orig) continue;
+                const drift = Math.max(Math.abs(c.getState_X() - orig.x), Math.abs(c.getState_Y() - orig.y));
+                if (drift > 0.1) {
+                  await eda.pcb_PrimitiveComponent
+                    .modify(c.getState_PrimitiveId(), { x: orig.x, y: orig.y, rotation: orig.rotation })
+                    .catch(() => false);
+                }
+              }
+              pcbSynced = true;
+            }
+          } finally {
+            if (tx) await eda.pcb_Document.commitCommandGroup(tx).catch(() => false);
+            await eda.pcb_Document.save().catch(() => false);
+          }
+        }
+      }
+
+      // 5. Return to schematic & draw vivid purple L2 indicator circles around U1, R1, R2
+      let highlightedCount = 0;
+      if (schTabId) {
+        await eda.dmt_EditorControl.activateDocument(schTabId).catch(() => false);
+        const pts = [
+          { x: Number(oldIc.x) || 0, y: Number(oldIc.y) || 0, r: 72 },
+          ...(origTop ? [{ x: origTop.x, y: origTop.y, r: 52 }] : []),
+          ...(origBot ? [{ x: origBot.x, y: origBot.y, r: 52 }] : []),
+        ];
+        await eda.dmt_EditorControl.removeIndicatorMarkers(schTabId).catch(() => false);
+        const shapes = pts.map((p) => ({ type: "circle", x: p.x, y: p.y, r: p.r }));
+        const ok = await eda.dmt_EditorControl
+          .generateIndicatorMarkers(shapes, { r: 124, g: 58, b: 237, alpha: 1 }, 2.5, false, schTabId)
+          .catch(() => false);
+        if (ok) highlightedCount = pts.length;
+        await eda.dmt_EditorControl.zoomToAllPrimitives(schTabId).catch(() => false);
+      }
+
+      return {
+        wiredPinCount,
+        pcbSynced,
+        highlightedCount,
+        l2State: {
+          schematicName: sch.name,
+          pageName: targetPage.name,
+          designator,
+          oldIcLcscId: oldIcLcscId || String(oldIc.properties?.["Supplier Part"] || "").trim().toUpperCase(),
+          oldIcName: oldIcName || designator,
+          oldIcX: Number(oldIc.x) || 0,
+          oldIcY: Number(oldIc.y) || 0,
+          oldIcRotation: Number(oldIc.rotation) || 0,
+          oldIcMirror: Boolean(oldIc.mirror),
+          oldPinNetByNumber,
+          oldPinNetByName,
+          fbTopDesignator,
+          oldFbTopLcscId: origTop?.lcscId || "",
+          fbTopX: origTop?.x || 0,
+          fbTopY: origTop?.y || 0,
+          fbTopRotation: origTop?.rotation || 0,
+          fbTopMirror: Boolean(origTop?.mirror),
+          fbBottomDesignator,
+          oldFbBottomLcscId: origBot?.lcscId || "",
+          fbBottomX: origBot?.x || 0,
+          fbBottomY: origBot?.y || 0,
+          fbBottomRotation: origBot?.rotation || 0,
+          fbBottomMirror: Boolean(origBot?.mirror),
+        },
+      };
+    `,
+  });
+
+  if (!invokeRes.ok || !invokeRes.value) {
+    throw new Error(`当面 L2 跨型号换芯失败：${invokeRes.error?.message ?? JSON.stringify(invokeRes.error)}`);
+  }
+
+  saveBackupManifest(
+    {
+      backupId,
+      kind: "l2-replace",
+      sessionId,
+      projectName,
+      backupProjectDir,
+      createdAt: new Date().toISOString(),
+      l2State: invokeRes.value.l2State,
+      pcbSynced: invokeRes.value.pcbSynced,
+    },
+    backupRoot,
+  );
+
+  return {
+    sessionId,
+    approved: true,
+    committed: true,
+    backupId,
+    backupProjectDir,
+    projectName,
+    designator: resolved.input.designator,
+    oldIcName: resolved.input.oldChip.partName,
+    oldIcLcscId: resolved.input.oldChip.lcscId,
+    newIcName: resolved.input.candidateChip.partName,
+    newIcLcscId: candidateLcscId,
+    wiredPinCount: invokeRes.value.wiredPinCount,
+    divider: plan.dividerSolution,
+    fbTopDesignator: plan.fbTopDesignator,
+    fbBottomDesignator: plan.fbBottomDesignator,
+    safetyViolations: [],
+    pcbSynced: invokeRes.value.pcbSynced,
+    highlightedCount: invokeRes.value.highlightedCount,
   };
 }

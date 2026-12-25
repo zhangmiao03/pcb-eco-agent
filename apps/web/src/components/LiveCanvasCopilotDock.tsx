@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Columns2,
   Copy,
+  Cpu,
   Crosshair,
   Eraser,
   ExternalLink,
@@ -24,7 +25,7 @@ export interface LiveUndoRecord {
   backupId: string;
   label: string;
   count: number;
-  kind: "place" | "l1-costdown";
+  kind: "place" | "l1-costdown" | "l2-replace";
 }
 
 interface CatalogSearchHit {
@@ -101,7 +102,13 @@ export function LiveCanvasCopilotDock({
   const [locateCanvas, setLocateCanvas] = useState<"schematic" | "pcb">("schematic");
   const [showAllChips, setShowAllChips] = useState(false);
   const [showPlaceDrawer, setShowPlaceDrawer] = useState(isEmptyCanvas);
+  const [showL2Drawer, setShowL2Drawer] = useState(false);
   const [show3DInline, setShow3DInline] = useState(false);
+
+  const [l2CandidateId, setL2CandidateId] = useState("C78989");
+  const [l2VinInput, setL2VinInput] = useState("");
+  const [l2VoutInput, setL2VoutInput] = useState("");
+  const [applyingL2, setApplyingL2] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -239,6 +246,75 @@ export function LiveCanvasCopilotDock({
       await onRefreshLive(sessionId);
     } finally {
       setMutating(false);
+    }
+  }
+
+  async function handleApplyLiveL2(overrideCandidate?: string) {
+    const cid = (overrideCandidate ?? l2CandidateId).trim().toUpperCase();
+    if (!cid) return;
+    setApplyingL2(true);
+    setStatusBanner(null);
+    try {
+      const parsedVin = l2VinInput.trim() ? Number(l2VinInput.trim()) : undefined;
+      const parsedVout = l2VoutInput.trim() ? Number(l2VoutInput.trim()) : undefined;
+      const resp = await fetch(apiUrl("/api/v1/eda/apply-live-l2"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          hostProjectName,
+          candidateLcscId: cid,
+          overrideVinV: parsedVin && Number.isFinite(parsedVin) ? parsedVin : undefined,
+          overrideVoutV: parsedVout && Number.isFinite(parsedVout) ? parsedVout : undefined,
+          syncPcb: true,
+        }),
+      });
+      const data = (await resp.json()) as {
+        result?: {
+          approved: boolean;
+          committed: boolean;
+          backupId: string | null;
+          designator: string;
+          oldIcName: string;
+          newIcName: string;
+          newIcLcscId: string;
+          wiredPinCount: number;
+          divider?: { actualVoutV: number; relativeErrorPct: number; rTopLcscId?: string; rBottomLcscId?: string };
+          safetyViolations: string[];
+          pcbSynced: boolean;
+        };
+        error?: string;
+      };
+      if (!resp.ok || !data.result) {
+        setStatusBanner({ kind: "warn", text: `L2 换芯失败：${data.error ?? resp.statusText}` });
+        return;
+      }
+      const r = data.result;
+      if (!r.approved) {
+        setStatusBanner({
+          kind: "warn",
+          text: `🛡️ 安全门禁拦截（原画布零改动）：${r.safetyViolations.join("；") || "耐压或温区裕量不达标"}`,
+        });
+        return;
+      }
+      if (r.backupId) {
+        onUndoChange({
+          backupId: r.backupId,
+          label: `L2换芯 ${r.designator}→${r.newIcLcscId}`,
+          count: 3,
+          kind: "l2-replace",
+        });
+      }
+      const divNote = r.divider
+        ? `，分压重算 ${r.divider.rTopLcscId}/${r.divider.rBottomLcscId} (Vout=${r.divider.actualVoutV}V，误差 ${r.divider.relativeErrorPct}%)`
+        : "";
+      setStatusBanner({
+        kind: "ok",
+        text: `✓ 已当面完成 L2 跨型号换芯：${r.designator} (${r.oldIcName} → ${r.newIcName} ${r.newIcLcscId})，重连 ${r.wiredPinCount} 脚${divNote}，${r.pcbSynced ? "已同步 PCB" : "仅原理图"}，紫圈已标出，可随时一键撤回`,
+      });
+      await onRefreshLive(sessionId);
+    } finally {
+      setApplyingL2(false);
     }
   }
 
@@ -465,6 +541,15 @@ export function LiveCanvasCopilotDock({
             </button>
             <button
               type="button"
+              className={`copilot-tool ${showL2Drawer ? "active" : ""}`}
+              onClick={() => setShowL2Drawer((v) => !v)}
+              title="缺货电源芯片非 Pin-to-Pin 跨型号换芯（自动算分压、重连引脚、同步 PCB 并支持一键撤回）"
+            >
+              <Cpu size={11.5} />
+              L2换芯
+            </button>
+            <button
+              type="button"
               className={`copilot-tool ${orderModal ? "active" : ""}`}
               disabled={fetchingOrder}
               onClick={() => void handleFetchOrderLink("smt")}
@@ -489,6 +574,78 @@ export function LiveCanvasCopilotDock({
       {/* Inline feedback banner */}
       {statusBanner && (
         <div className={`copilot-banner ${statusBanner.kind}`}>{statusBanner.text}</div>
+      )}
+
+      {/* Inline L2 Cross-Model Direct Canvas Refactor Card */}
+      {!isEmptyCanvas && showL2Drawer && (
+        <div className="copilot-subcard accent">
+          <div className="copilot-subhead">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Cpu size={12} />
+              L2 缺货跨型号换芯（当面改画布 + 一键撤回）
+            </span>
+            <button
+              type="button"
+              className="copilot-mini-tab"
+              onClick={() => setShowL2Drawer(false)}
+            >
+              收起
+            </button>
+          </div>
+          <div className="copilot-hint">
+            自动通过 <code>SCH_Netlist</code> 识别主控与反馈分压电阻，执行 1.2× 耐压门禁与 E24/E96 分压重算，通过后直接拆线换新并同步 PCB。
+          </div>
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={`copilot-mini-tab ${l2CandidateId === "C78989" ? "active" : ""}`}
+              onClick={() => setL2CandidateId("C78989")}
+            >
+              SY8113BADC (C78989 · 18V/3A)
+            </button>
+            <button
+              type="button"
+              className={`copilot-mini-tab ${l2CandidateId === "C509397" ? "active" : ""}`}
+              onClick={() => setL2CandidateId("C509397")}
+            >
+              SCT2430STER (C509397 · 40V/3A)
+            </button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1.2fr 0.8fr 0.8fr", gap: 5 }}>
+            <input
+              type="text"
+              className="copilot-input mono"
+              placeholder="候选 C 编号 (如 C78989)"
+              value={l2CandidateId}
+              onChange={(e) => setL2CandidateId(e.target.value)}
+            />
+            <input
+              type="text"
+              className="copilot-input mono"
+              placeholder="输入Vin(可选)"
+              value={l2VinInput}
+              onChange={(e) => setL2VinInput(e.target.value)}
+            />
+            <input
+              type="text"
+              className="copilot-input mono"
+              placeholder="输出Vout(可选)"
+              value={l2VoutInput}
+              onChange={(e) => setL2VoutInput(e.target.value)}
+            />
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="copilot-btn primary"
+              disabled={applyingL2 || mutating || !l2CandidateId.trim()}
+              onClick={() => void handleApplyLiveL2()}
+            >
+              <Zap size={11.5} />
+              {applyingL2 ? "正在跑门禁并直改..." : `门禁核验并直换 ${l2CandidateId.trim().toUpperCase()}`}
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Inline JLC Order Card (URL + Copy + Native Browser Open + Proxy Tip) */}
