@@ -186,6 +186,8 @@ export const FROZEN_HARNESS_MCP_TOOLS = [
   "eco_audit_dfm",
   "eco_search_catalog",
   "eco_plan_topology_replace",
+  "eco_quote_live_pricing_stock",
+  "eco_place_live_part",
 ] as const;
 
 export function sha256Hex(content: string): string {

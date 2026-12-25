@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
@@ -34,72 +34,157 @@ interface Props {
   ) => Promise<{ queued: boolean; queueDepth: number } | null>;
 }
 
+function parsePipeCells(line: string): string[] {
+  const stripped = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return stripped.split("|").map((c) => c.trim());
+}
+
+function isMarkdownTableSep(line: string): boolean {
+  return /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(line.trim());
+}
+
 function SimpleMarkdown({ text }: { text: string }) {
   const lines = text.split("\n");
-  return (
-    <div className="ai-answer">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} style={{ height: 6 }} />;
-        if (trimmed.startsWith("#### ")) {
-          return (
-            <h4 key={idx} style={{ fontSize: 14, fontWeight: 600, margin: "8px 0 4px" }}>
-              {renderInline(trimmed.slice(5))}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith("### ")) {
-          return (
-            <h3 key={idx} style={{ fontSize: 15.5, margin: "4px 0 6px" }}>
-              {renderInline(trimmed.slice(4))}
-            </h3>
-          );
-        }
-        if (trimmed.startsWith("## ")) {
-          return (
-            <h4 key={idx} style={{ fontSize: 14.5, fontWeight: 600, margin: "10px 0 5px" }}>
-              {renderInline(trimmed.slice(3))}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith("# ")) {
-          return (
-            <h3 key={idx} style={{ fontSize: 16, fontWeight: 700, margin: "4px 0 8px" }}>
-              {renderInline(trimmed.slice(2))}
-            </h3>
-          );
-        }
-        if (trimmed.startsWith("> ")) {
-          return (
-            <blockquote
-              key={idx}
-              style={{
-                margin: "6px 0",
-                padding: "6px 10px",
-                borderLeft: "3px solid var(--border)",
-                background: "#fafafa",
-                color: "var(--ink-2)",
-                fontSize: 12.5,
-                borderRadius: "0 8px 8px 0",
-              }}
-            >
-              {renderInline(trimmed.slice(2))}
-            </blockquote>
-          );
-        }
-        if (trimmed.startsWith("- ") || /^\d+\.\s/.test(trimmed)) {
-          const body = trimmed.replace(/^(?:-\s+|\d+\.\s+)/, "");
-          return (
-            <div key={idx} style={{ display: "flex", gap: 8, marginBottom: 4 }}>
-              <span style={{ color: "var(--ink-3)" }}>•</span>
-              <div style={{ flex: 1 }}>{renderInline(body)}</div>
-            </div>
-          );
-        }
-        return <p key={idx}>{renderInline(trimmed)}</p>;
-      })}
-    </div>
-  );
+  const blocks: ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      blocks.push(<div key={`sp-${i}`} style={{ height: 6 }} />);
+      i++;
+      continue;
+    }
+
+    // GFM pipe table block
+    if (trimmed.includes("|") && i + 1 < lines.length && isMarkdownTableSep(lines[i + 1])) {
+      const headers = parsePipeCells(trimmed);
+      const rows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim().includes("|") && !lines[j].trim().startsWith("#")) {
+        rows.push(parsePipeCells(lines[j]));
+        j++;
+      }
+      blocks.push(
+        <div
+          key={`tbl-${i}`}
+          style={{
+            overflowX: "auto",
+            margin: "8px 0",
+            border: "1px solid var(--border-light)",
+            borderRadius: 8,
+            background: "#ffffff",
+          }}
+        >
+          <table
+            style={{
+              width: "100%",
+              borderCollapse: "collapse",
+              fontSize: 11.5,
+              lineHeight: 1.45,
+            }}
+          >
+            <thead>
+              <tr style={{ background: "#f4f4f5" }}>
+                {headers.map((h, hi) => (
+                  <th
+                    key={hi}
+                    style={{
+                      padding: "6px 8px",
+                      textAlign: "left",
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                      borderBottom: "1px solid var(--border)",
+                      color: "var(--ink-1)",
+                    }}
+                  >
+                    {renderInline(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri} style={{ borderBottom: "1px solid var(--border-light)" }}>
+                  {headers.map((_, ci) => (
+                    <td
+                      key={ci}
+                      style={{
+                        padding: "5px 8px",
+                        verticalAlign: "top",
+                        whiteSpace: ci <= 1 ? "nowrap" : "normal",
+                        color: "var(--ink-2)",
+                      }}
+                    >
+                      {renderInline(r[ci] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      i = j;
+      continue;
+    }
+
+    if (trimmed.startsWith("#### ")) {
+      blocks.push(
+        <h4 key={i} style={{ fontSize: 14, fontWeight: 600, margin: "8px 0 4px" }}>
+          {renderInline(trimmed.slice(5))}
+        </h4>,
+      );
+    } else if (trimmed.startsWith("### ")) {
+      blocks.push(
+        <h3 key={i} style={{ fontSize: 15.5, margin: "4px 0 6px" }}>
+          {renderInline(trimmed.slice(4))}
+        </h3>,
+      );
+    } else if (trimmed.startsWith("## ")) {
+      blocks.push(
+        <h4 key={i} style={{ fontSize: 14.5, fontWeight: 600, margin: "10px 0 5px" }}>
+          {renderInline(trimmed.slice(3))}
+        </h4>,
+      );
+    } else if (trimmed.startsWith("# ")) {
+      blocks.push(
+        <h3 key={i} style={{ fontSize: 16, fontWeight: 700, margin: "4px 0 8px" }}>
+          {renderInline(trimmed.slice(2))}
+        </h3>,
+      );
+    } else if (trimmed.startsWith("> ")) {
+      blocks.push(
+        <blockquote
+          key={i}
+          style={{
+            margin: "6px 0",
+            padding: "6px 10px",
+            borderLeft: "3px solid var(--border)",
+            background: "#fafafa",
+            color: "var(--ink-2)",
+            fontSize: 12.5,
+            borderRadius: "0 8px 8px 0",
+          }}
+        >
+          {renderInline(trimmed.slice(2))}
+        </blockquote>,
+      );
+    } else if (trimmed.startsWith("- ") || /^\d+\.\s/.test(trimmed)) {
+      const body = trimmed.replace(/^(?:-\s+|\d+\.\s+)/, "");
+      blocks.push(
+        <div key={i} style={{ display: "flex", gap: 8, marginBottom: 4 }}>
+          <span style={{ color: "var(--ink-3)" }}>•</span>
+          <div style={{ flex: 1 }}>{renderInline(body)}</div>
+        </div>,
+      );
+    } else {
+      blocks.push(<p key={i}>{renderInline(trimmed)}</p>);
+    }
+    i++;
+  }
+
+  return <div className="ai-answer">{blocks}</div>;
 }
 
 function renderInline(raw: string) {

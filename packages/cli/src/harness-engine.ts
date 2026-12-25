@@ -62,6 +62,8 @@ import {
   inspectLiveGuiSession,
   LcedaCliClient,
   parseLiveEdaSessionId,
+  placeLiveCatalogComponentOnCanvas,
+  quoteBomReplacementDelta,
   readEprj3Project,
   resolveUniversalL2Input,
   searchJlcCatalog,
@@ -1664,6 +1666,111 @@ export class PcbEcoHarnessEngine {
                   status: "success",
                   data: report,
                   message: `DFM ${report.overallStatus}：${report.summary.blockerCount} 项阻断，${report.summary.costAdderCount} 项加价（预计 ¥${report.summary.estimatedExtraFeeCny}）`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return { ok: Boolean(trace.result?.ok), content: JSON.stringify(trace.result?.data) };
+        }
+
+        if (tc.name === "eco_quote_live_pricing_stock") {
+          const live = tc.arguments.live !== false;
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_quote_live_pricing_stock",
+            "查询立创商城实时库存与阶梯报价",
+            run.projectPath,
+            { live },
+            async () => {
+              try {
+                let items: BomDiagnosticReport["items"] = [];
+                if (run.projectPath.startsWith("live-eda://")) {
+                  const sid = parseLiveEdaSessionId(run.projectPath);
+                  const snap = await this.inspectLiveGui({
+                    sessionId: sid,
+                    target: "smt-costdown",
+                    capturePreview: false,
+                  });
+                  items = snap.diagnostic.items;
+                } else {
+                  const diag = await this.runDiagnoseInternal(run.projectPath, "smt-costdown", 5);
+                  items = diag.items;
+                }
+                if (items.length === 0) {
+                  return {
+                    ok: true,
+                    status: "success",
+                    data: { totalItems: 0, message: "当前工程暂无 BOM 器件" },
+                    message: "当前工程暂无 BOM 器件",
+                  };
+                }
+                const quote = await quoteBomReplacementDelta(items, { live });
+                const compactRows = quote.rows.map((r) => ({
+                  designator: r.designator,
+                  fromLcscId: r.fromLcscId,
+                  fromName: r.fromName,
+                  fromClass: r.oldQuote?.libraryType ?? "Unknown",
+                  fromStock: r.oldQuote?.stockCount ?? null,
+                  fromUnitPriceCny: r.oldQuote?.unitPrice1Cny ?? null,
+                  toLcscId: r.toLcscId ?? null,
+                  toName: r.toName ?? null,
+                  toClass: r.newQuote?.libraryType ?? null,
+                  toStock: r.newQuote?.stockCount ?? null,
+                  toUnitPriceCny: r.newQuote?.unitPrice1Cny ?? null,
+                  stockSummary: r.stockSummary,
+                  unitDeltaPct: r.unitDeltaPct ?? null,
+                  feederFeeDeltaCny: r.feederFeeDeltaCny,
+                }));
+                return {
+                  ok: true,
+                  status: "success",
+                  data: {
+                    pricedSkuCount: quote.pricedSkuCount,
+                    requestedSkuCount: quote.requestedSkuCount,
+                    totals: quote.totals,
+                    rows: compactRows,
+                  },
+                  message: `已获取 ${quote.pricedSkuCount}/${quote.requestedSkuCount} 个 SKU 实时库存与阶梯价（5片总省 ¥${quote.totals.qty5.totalSavedCny}）`,
+                };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return { ok: false, status: "error", data: { error: msg }, message: msg };
+              }
+            },
+          );
+          toolsElapsedMs += trace.elapsedMs ?? 0;
+          return { ok: Boolean(trace.result?.ok), content: JSON.stringify(trace.result?.data) };
+        }
+
+        if (tc.name === "eco_place_live_part") {
+          const lcscId = String(tc.arguments.lcscId ?? "").trim().toUpperCase();
+          const count = typeof tc.arguments.count === "number" ? tc.arguments.count : 1;
+          const designator =
+            typeof tc.arguments.designator === "string" ? tc.arguments.designator.trim() : undefined;
+          const sid = parseLiveEdaSessionId(run.projectPath);
+          const trace = await this.invokeTrackedTool(
+            run,
+            "eco_place_live_part",
+            "直接放置立创器件到当前嘉立创画布",
+            `${lcscId} × ${count}`,
+            { lcscId, count, designator },
+            async () => {
+              try {
+                const placed = await placeLiveCatalogComponentOnCanvas({
+                  sessionId: sid,
+                  lcscId,
+                  count,
+                  designator,
+                });
+                return {
+                  ok: true,
+                  status: "success",
+                  data: placed,
+                  message: `已将 ${placed.placed.map((p) => p.designator).join(", ")} (${placed.deviceName}) 直接放置到当前画布（backupId: ${placed.backupId}）`,
                 };
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);

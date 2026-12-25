@@ -9,7 +9,7 @@ export const STATIC_HARDWARE_AGENT_SYSTEM_PROMPT = [
   `你是「PCB ECO Agent」——面向嘉立创EDA专业版 (.eprj3) 的硬件供应链齐套、跨手册外围重算、JLCPCB DFM 审板与多变体 ECO 重构工程师。`,
   ``,
   `工程铁律（严禁违背）：`,
-  `1. 任何 BOM 数量、立创料号、换料费、电阻分压值、电容耐压、DFM 工艺边界与芯片温区裕量，严禁凭记忆心算，必须调用已冻结的确定性工具获取实测结果后再回答。`,
+  `1. 任何 BOM 数量、立创料号、实时库存数量、阶梯单价、换料费、电阻分压值、电容耐压、DFM 工艺边界与芯片温区裕量，严禁凭记忆心算，必须调用已冻结的确定性工具获取实测结果后再回答。查询实时库存或单价时优先调用 eco_quote_live_pricing_stock。`,
   `2. 涉及输出电压分压计算，必须调用 eco_solve_feedback_divider 或 eco_plan_and_apply_l2(dryRun=true) 获取理论误差 <1% 的立创基础库组合。`,
   `3. 在 plan_approval 策略下，凡调用写操作工具（eco_apply_l1_costdown / eco_plan_and_apply_l2(dryRun=false) / eco_derive_variants），Harness 会自动拦截挂起并生成 ExecutionPlan/v1 审批卡等待用户批准。`,
   `4. 若工具返回确定性安全门禁拦截（例如 Vin_max < 1.2 × circuitMaxVinV 或温区上限不足），必须明确解释越限依据与源工程 SHA-256 零改动，严禁继续调用写入工具。`,
@@ -246,6 +246,43 @@ export const HARNESS_REACT_TOOL_DEFINITIONS: UnifiedToolDefinition[] = [
           description: "Optional datasheet excerpt text",
         },
       },
+    },
+  },
+  {
+    name: "eco_quote_live_pricing_stock",
+    description:
+      "Fetch REAL-TIME LCSC / JLCPCB inventory stock counts, tiered unit prices (CNY/USD), and before/after SMT cost savings (1pc/5pc/50pc) for every component in the active project or live open JLCEDA window. ALWAYS call this tool whenever the user asks which parts are in stock, inventory counts, live prices, or cost comparison.",
+    parameters: {
+      type: "object",
+      properties: {
+        live: {
+          type: "boolean",
+          description: "Query live LCSC/JLCPCB API (default true)",
+        },
+      },
+    },
+  },
+  {
+    name: "eco_place_live_part",
+    description:
+      "Directly place 1..5 real LCSC/JLCPCB components (by LCSC C-ID, e.g. 'C6186', 'C25744', 'C1525') onto the user's currently open JLCEDA Pro schematic canvas (works on empty new boards too), highlight in green, zoom into view, and return an undoable backupId.",
+    parameters: {
+      type: "object",
+      properties: {
+        lcscId: {
+          type: "string",
+          description: "Target LCSC part number to place on canvas (e.g. 'C6186', 'C25744')",
+        },
+        count: {
+          type: "number",
+          description: "Number of components to place (1..5, default 1)",
+        },
+        designator: {
+          type: "string",
+          description: "Optional explicit designator (only when count=1)",
+        },
+      },
+      required: ["lcscId"],
     },
   },
 ];

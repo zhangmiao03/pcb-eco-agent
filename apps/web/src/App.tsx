@@ -121,6 +121,9 @@ export function App() {
   const [boundLiveSessionId, setBoundLiveSessionId] = useState<string | null>(null);
   const [hostProjectName, setHostProjectName] = useState<string | undefined>(undefined);
   const [lastLiveUndo, setLastLiveUndo] = useState<LiveUndoRecord | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [optimisticPrompt, setOptimisticPrompt] = useState<string | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
   const liveSelKeyRef = useRef("");
   const panelRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
 
@@ -386,9 +389,47 @@ export function App() {
     };
   }, [initialQuery.embedMode, busy]);
 
+  const stopRunPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
   const attachRunStream = useCallback(
     (convId: string, runId: string) => {
       sseRef.current?.close();
+      stopRunPolling();
+
+      const checkRunViaPoll = async () => {
+        try {
+          const resp = await fetch(apiUrl(`/api/v1/runs/${encodeURIComponent(runId)}`));
+          if (!resp.ok) return;
+          const data = (await resp.json()) as { run?: HarnessRun };
+          const status = data.run?.status;
+          await fetchConversationDetail(
+            convId,
+            !initialQuery.embedMode && status === "completed",
+          );
+          if (status === "completed" || status === "failed" || status === "waiting_approval") {
+            setOptimisticPrompt(null);
+            setBusy(false);
+            setResolvingApproval(false);
+            stopRunPolling();
+            if (status !== "waiting_approval") {
+              sseRef.current?.close();
+            }
+          }
+        } catch {
+          // keep polling until settled
+        }
+      };
+
+      // Always keep a 1.5s polling safety net so Electron app:// iframe never stalls if SSE drops
+      pollTimerRef.current = window.setInterval(() => {
+        void checkRunViaPoll();
+      }, 1500);
+
       const es = new EventSource(apiUrl(`/api/v1/runs/${encodeURIComponent(runId)}/events?after=0`));
       sseRef.current = es;
 
@@ -421,15 +462,18 @@ export function App() {
             }
           }
           const shouldOpenDoc =
-            parsed.type === "artifact.created" || parsed.type === "run.completed";
+            !initialQuery.embedMode &&
+            (parsed.type === "artifact.created" || parsed.type === "run.completed");
           void fetchConversationDetail(convId, shouldOpenDoc);
           if (
             parsed.type === "run.completed" ||
             parsed.type === "run.failed" ||
             parsed.type === "approval.required"
           ) {
+            setOptimisticPrompt(null);
             setBusy(false);
             setResolvingApproval(false);
+            stopRunPolling();
             if (parsed.type !== "approval.required") {
               es.close();
             }
@@ -440,14 +484,20 @@ export function App() {
       };
 
       es.onerror = () => {
-        setBusy(false);
-        setResolvingApproval(false);
-        void fetchConversationDetail(convId, true);
+        // Do NOT kill busy state on transient SSE drop — let polling safety net finish cleanly
         es.close();
+        void checkRunViaPoll();
       };
     },
-    [fetchConversationDetail],
+    [fetchConversationDetail, initialQuery.embedMode, stopRunPolling],
   );
+
+  useEffect(() => {
+    return () => {
+      sseRef.current?.close();
+      stopRunPolling();
+    };
+  }, [stopRunPolling]);
 
   async function startOrSendPrompt(override?: {
     text: string;
@@ -459,19 +509,31 @@ export function App() {
     const text = (override?.text ?? prompt).trim();
     if (!text) return;
     const attachedImg = datasheetImage;
+    setChatError(null);
     setBusy(true);
-    if (!override) {
-      setPrompt("");
-      setDatasheetImage(null);
-    }
+    setOptimisticPrompt(text);
+    setPrompt("");
+    setDatasheetImage(null);
+    setTimeout(
+      () =>
+        scrollEndRef.current?.scrollIntoView({
+          behavior: initialQuery.embedMode ? "auto" : "smooth",
+        }),
+      40,
+    );
 
     try {
       let targetConvId = override?.forceNew ? null : activeConvId;
-      const targetProj = override?.projectPath ?? projectPath;
+      const targetProj =
+        override?.projectPath ??
+        activeConv?.projectPath ??
+        (effectiveLiveSessionId
+          ? `live-eda://${effectiveLiveSessionId}/${hostProjectName || "CurrentBoard"}`
+          : projectPath);
       const targetSpec = override?.specPath ?? specPath;
-      const targetHint = override?.caseHint ?? caseHint;
+      const targetHint = override?.caseHint ?? activeConv?.caseHint ?? caseHint;
 
-      if (!targetConvId) {
+      const createFreshConv = async (): Promise<string> => {
         const cResp = await fetch(apiUrl("/api/v1/conversations"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -481,41 +543,74 @@ export function App() {
             caseHint: targetHint,
           }),
         });
-        const cData = (await cResp.json()) as { conversation: ConversationSummary };
-        targetConvId = cData.conversation.conversation_id;
-        setActiveConvId(targetConvId);
+        const cData = (await cResp.json()) as { conversation?: ConversationSummary; error?: string };
+        if (!cResp.ok || !cData.conversation?.conversation_id) {
+          throw new Error(cData.error ?? `创建会话失败 (HTTP ${cResp.status})`);
+        }
+        setActiveConvId(cData.conversation.conversation_id);
+        return cData.conversation.conversation_id;
+      };
+
+      if (!targetConvId) {
+        targetConvId = await createFreshConv();
       }
 
-      const mResp = await fetch(
+      const sendPayload = JSON.stringify({
+        prompt: text,
+        projectPath: targetProj,
+        specPath: targetSpec,
+        caseHint: targetHint,
+        vendor,
+        model: modelOverride.trim() || undefined,
+        effort,
+        baseUrl: baseUrlOverride.trim() || undefined,
+        sessionApiKey: sessionApiKey || undefined,
+        executionPolicy,
+        ...(attachedImg
+          ? {
+              datasheetImage: {
+                mimeType: attachedImg.mimeType,
+                base64: attachedImg.base64,
+                label: attachedImg.label,
+              },
+            }
+          : {}),
+      });
+
+      let mResp = await fetch(
         apiUrl(`/api/v1/conversations/${encodeURIComponent(targetConvId)}/messages`),
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: text,
-            projectPath: targetProj,
-            specPath: targetSpec,
-            caseHint: targetHint,
-            vendor,
-            model: modelOverride.trim() || undefined,
-            effort,
-            baseUrl: baseUrlOverride.trim() || undefined,
-            sessionApiKey: sessionApiKey || undefined,
-            executionPolicy,
-            ...(attachedImg
-              ? {
-                  datasheetImage: {
-                    mimeType: attachedImg.mimeType,
-                    base64: attachedImg.base64,
-                    label: attachedImg.label,
-                  },
-                }
-              : {}),
-          }),
+          body: sendPayload,
         },
       );
-      const mData = (await mResp.json()) as { run: HarnessRun };
+
+      // Auto-recover transparently if the old conversation was cleaned up / deleted
+      if (!mResp.ok && (mResp.status === 404 || mResp.status === 500)) {
+        const errBody = (await mResp.json().catch(() => ({}))) as { error?: string };
+        if (/not found|不存在/i.test(errBody.error ?? "") || mResp.status === 404) {
+          targetConvId = await createFreshConv();
+          mResp = await fetch(
+            apiUrl(`/api/v1/conversations/${encodeURIComponent(targetConvId)}/messages`),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: sendPayload,
+            },
+          );
+        } else {
+          throw new Error(errBody.error ?? `发送失败 (HTTP ${mResp.status})`);
+        }
+      }
+
+      const mData = (await mResp.json()) as { run?: HarnessRun; error?: string };
+      if (!mResp.ok || !mData.run?.run_id) {
+        throw new Error(mData.error ?? `AI 请求失败 (HTTP ${mResp.status})`);
+      }
+
       await fetchConversationDetail(targetConvId, false);
+      setOptimisticPrompt(null);
       attachRunStream(targetConvId, mData.run.run_id);
       setTimeout(
         () =>
@@ -524,7 +619,10 @@ export function App() {
           }),
         80,
       );
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setChatError(`AI 请求未发出：${msg}（请确认本地 :3180 服务运行正常或点右上角「同步」重连）`);
+      setOptimisticPrompt(null);
       setBusy(false);
     }
   }
@@ -1672,11 +1770,27 @@ export function App() {
                     />
                   ))}
 
+                {optimisticPrompt && (
+                  <>
+                    <div className="msg-user-row">
+                      <div className="msg-user-bubble">{optimisticPrompt}</div>
+                    </div>
+                    <div className="copilot-banner info">
+                      ⏳ 正在连接模型并调用嘉立创实时工具，请稍候...
+                    </div>
+                  </>
+                )}
+
                 <div ref={scrollEndRef} />
               </div>
             </div>
 
             <div className="composer-dock">
+              {chatError && (
+                <div className="center-col" style={{ marginBottom: 6 }}>
+                  <div className="copilot-banner warn">{chatError}</div>
+                </div>
+              )}
               {liveDrcStrip}
               {liveSelectionStrip}
               {(isLiveEmptyCanvas || contextualFollowups.length > 0) && (
@@ -1752,7 +1866,7 @@ export function App() {
                     ? "在嘉立创放好器件后点「重新同步」，或直接输入器件需求 / 贴入手册截图..."
                     : "继续追问或调整约束（例如：改成 24V 输入、输出调到 5.0V、要求 +125℃ 宽温...）"
                 }
-                onSubmit={() => void startOrSendPrompt({ text: prompt })}
+                onSubmit={() => void startOrSendPrompt()}
               />
             </div>
           </>
