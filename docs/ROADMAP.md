@@ -23,8 +23,8 @@
 
 ## Phase 3：Web 双视角工作台 + `.eext` 伴侣侧栏 + DFM/多拓扑 + 开源复杂板实测（已完成）
 - [x] `apps/web` & `packages/cli/src/workbench-server.ts`：上线融合底部托盘工作台、截图粘贴/拖拽与悬浮预览、实时窗口直连 + 视觉审计 + SSE 流式纠偏、`DFM 审板` 专属面板与一键 SMT 投产打包
-- [x] `packages/eda-extension` & `skills/pcb-eco-agent/SKILL.md`：发布 `pcb-eco-agent v0.1.2.eext`（软件内 `SYS_IFrame` 侧栏 + 画布选区同步）与 `SKILL.md v0.4.0`（开放 `diagnose`/`dfm`/`search`/`topology`/`verify`/`divider`/`eco-l2` 命令）
-- [x] `packages/core` & `packages/eda-bridge`：补齐嘉立创生产前 DFM 审板、动态立创搜库（过滤伪 ID + 7 天磁盘缓存）、4 类多拓扑适配器（Buck/LDO/接口/MOSFET）、CLI 串行互斥锁与 `.eprj2` 原生解析
+- [x] `packages/eda-extension` & `skills/pcb-eco-agent/SKILL.md`：发布 **`pcb-eco-agent_v0.2.0.eext`**（支持零依赖离线原生模式 + `:3180` 本地增强模式、当面画布 L1/L2 直改与一键撤回、512px 自定义图标，已提交嘉立创 EDA 扩展广场审核）与 `SKILL.md v0.4.0`（开放 `diagnose`/`dfm`/`search`/`topology`/`verify`/`divider`/`eco-l2` 命令）
+- [x] `packages/core` & `packages/eda-bridge`：补齐嘉立创生产前 DFM 审板、动态立创搜库（过滤伪 ID + 7 天磁盘缓存）、立创实时库存/阶梯价查询与搜库直放 Agent 工具、4 类多拓扑适配器（Buck/LDO/接口/MOSFET）、CLI 串行互斥锁与 `.eprj2` 原生解析（全仓自动化测试 `65/65` 全绿）
 - [x] `packages/cli/src/bench.ts`：实现 `eco-bench` 多厂商统一评测套件（确定性基线 `5/5` 与 DeepSeek `5/5` 已归档至 `benchmarks/results/SUMMARY.md`）
 - [x] **真实开源/官方复杂板实测通过**：完成蓝桥杯 STM32G431 开发板（`.eprj2`，116 颗 10 页）与嘉立创官方 4 层 LED 矩阵板（`.eprj3`，294/295 颗）全链路压力测试
 - [ ] **01/15 前**：发布带 `#嘉立创EDA AI生态热身赛` 的实操对比视频参加「全民传播有礼」，收集社区真实试用反馈与 Issue

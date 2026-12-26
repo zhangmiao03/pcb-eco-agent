@@ -1,6 +1,6 @@
 {
   "name": "pcb-eco-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "硬件工程供应链齐套与多变体 ECO 重构 Agent（嘉立创EDA CLI / .eprj3）",
   "type": "module",
